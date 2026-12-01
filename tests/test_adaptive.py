@@ -1,11 +1,15 @@
+from dataclasses import replace
+
 import numpy as np
 
 from conformal_calorie_estimation.adaptive import (
     DifficultyFit,
+    PointModelOutputs,
     QuantileFit,
     cross_fitted_residuals,
     group_kfold,
     pinball_loss,
+    resampled_adaptive_coverage,
 )
 
 
@@ -55,3 +59,37 @@ def test_pinball_loss_is_minimized_by_the_quantile():
     q = 0.9
     losses = {c: pinball_loss(y, np.full_like(y, c), q) for c in (0.0, np.quantile(y, q), 2.5)}
     assert min(losses, key=losses.get) == np.quantile(y, q)
+
+
+def _pool_outputs(n_cal=200, n_test=200, seed=0):
+    rng = np.random.default_rng(seed)
+    n = n_cal + n_test
+    log_y = rng.uniform(4, 7, n)
+    pred = log_y + rng.normal(0, 0.3, n)
+    emb = pred[:, None]
+    ids = [f"d{i}" for i in range(n)]
+    cut = {"calib": slice(0, n_cal), "test": slice(n_cal, n)}
+    return PointModelOutputs(
+        dishes=None,
+        parts={p: ids[c] for p, c in cut.items()},
+        kcal={p: np.expm1(log_y[c]) for p, c in cut.items()},
+        pred_log={p: pred[c] for p, c in cut.items()},
+        emb={p: emb[c] for p, c in cut.items()},
+        honest_residual=None,
+        honest_emb=None,
+    )
+
+
+def test_resampling_with_another_models_calibration():
+    out = _pool_outputs()
+    difficulty = DifficultyFit(model=_Const(np.log(0.3)), alpha=1, floor=0.01, search=[])
+    quantiles = QuantileFit(alpha=0.1, lower=_Const(-1e9), upper=_Const(1e9), l1={}, search=[])
+    kw = {"n_reps": 50, "respect_groups": False}
+    own = resampled_adaptive_coverage(out, difficulty, quantiles, **kw)
+    same = resampled_adaptive_coverage(out, difficulty, quantiles, calibrated_with=out, **kw)
+    assert all(np.array_equal(own[v], same[v]) for v in own)
+    assert abs(own["multiplicative"].mean() - 0.9) < 0.03
+    # Calibrating with a model that looks perfect gives zero-width intervals on the deployed one.
+    perfect = replace(out, pred_log={p: np.log1p(y) for p, y in out.kcal.items()})
+    stale = resampled_adaptive_coverage(out, difficulty, quantiles, calibrated_with=perfect, **kw)
+    assert stale["multiplicative"].mean() < 0.05

@@ -862,5 +862,159 @@
         "sd": 0.024680390348576324
       }
     }
+  },
+  "quantization": {
+    "models": {
+      "fp32": {
+        "mb": 82.63767051696777,
+        "latency_ms": 44.22933599926182,
+        "mae_test": 47.14937534112528,
+        "mae_val": 50.645460396491444
+      },
+      "int8": {
+        "mb": 21.95120620727539,
+        "latency_ms": 19.605410999247397,
+        "mae_test": 46.93371331796641,
+        "mae_val": 50.9510048845813
+      }
+    },
+    "change": {
+      "median": 0.04344194754958153,
+      "p95": 0.13846908509731293,
+      "max": 0.4366776943206787
+    },
+    "change_bf16": {
+      "median": 0.007778702769428492,
+      "max": 0.04330313950777054
+    },
+    "test": {
+      "fp32": {
+        "additive (kcal)": {
+          "coverage": 0.9230769230769231,
+          "width_median": 268.5534357910156,
+          "interval_score": 358.154545810151
+        },
+        "multiplicative (log)": {
+          "coverage": 0.9112426035502958,
+          "width_median": 249.02484217062042,
+          "interval_score": 325.2329664510022
+        },
+        "normalized (log)": {
+          "coverage": 0.9092702169625246,
+          "width_median": 217.60463654150522,
+          "interval_score": 286.87088970553475
+        },
+        "CQR (log)": {
+          "coverage": 0.9092702169625246,
+          "width_median": 214.51794570135752,
+          "interval_score": 335.52932761401723
+        }
+      },
+      "int8 recalibrated": {
+        "additive (kcal)": {
+          "coverage": 0.9250493096646942,
+          "width_median": 267.67785698046873,
+          "interval_score": 359.3165332862214
+        },
+        "multiplicative (log)": {
+          "coverage": 0.9132149901380671,
+          "width_median": 257.13288205873505,
+          "interval_score": 331.89530114776557
+        },
+        "normalized (log)": {
+          "coverage": 0.9151873767258383,
+          "width_median": 230.18732784451535,
+          "interval_score": 298.821094549096
+        },
+        "CQR (log)": {
+          "coverage": 0.9151873767258383,
+          "width_median": 232.10986103657442,
+          "interval_score": 341.74517499652165
+        }
+      },
+      "int8, fp32 calibration": {
+        "additive (kcal)": {
+          "coverage": 0.9250493096646942,
+          "width_median": 268.5534357910156,
+          "interval_score": 359.3795680526611
+        },
+        "multiplicative (log)": {
+          "coverage": 0.8994082840236687,
+          "width_median": 250.65266153160763,
+          "interval_score": 327.7105652639766
+        },
+        "normalized (log)": {
+          "coverage": 0.9053254437869822,
+          "width_median": 220.43225181129336,
+          "interval_score": 293.753272034743
+        },
+        "CQR (log)": {
+          "coverage": 0.9092702169625246,
+          "width_median": 226.55666374570777,
+          "interval_score": 343.1041323127711
+        }
+      }
+    },
+    "resampled": {
+      "fp32": {
+        "additive (kcal)": {
+          "mean": 0.8993863206750757,
+          "sd": 0.022419550553883855
+        },
+        "multiplicative (log)": {
+          "mean": 0.9005744696850133,
+          "sd": 0.020740450022298747
+        },
+        "normalized (log)": {
+          "mean": 0.900206673968617,
+          "sd": 0.021340596166022727
+        },
+        "CQR (log)": {
+          "mean": 0.8994342736045654,
+          "sd": 0.02480312057575613
+        }
+      },
+      "int8 recalibrated": {
+        "additive (kcal)": {
+          "mean": 0.8993881704939781,
+          "sd": 0.02272244705146204
+        },
+        "multiplicative (log)": {
+          "mean": 0.9001019576737387,
+          "sd": 0.021290057397326655
+        },
+        "normalized (log)": {
+          "mean": 0.9002100874593811,
+          "sd": 0.021706073252638396
+        },
+        "CQR (log)": {
+          "mean": 0.9002272087217877,
+          "sd": 0.023770449673179386
+        }
+      },
+      "int8, fp32 calibration": {
+        "additive (kcal)": {
+          "mean": 0.9018027918215566,
+          "sd": 0.022817514177332656
+        },
+        "multiplicative (log)": {
+          "mean": 0.8907961982385938,
+          "sd": 0.023300529884438426
+        },
+        "normalized (log)": {
+          "mean": 0.893730925451933,
+          "sd": 0.019257115913004816
+        },
+        "CQR (log)": {
+          "mean": 0.8913341530264522,
+          "sd": 0.02890246020270624
+        }
+      }
+    },
+    "stale_worst": {
+      "variant": "multiplicative (log)",
+      "mean": 0.8907961982385938,
+      "sd": 0.023300529884438426
+    }
   }
 }

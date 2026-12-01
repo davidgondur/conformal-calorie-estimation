@@ -4,7 +4,7 @@
 
 = Introduction <sec:intro>
 
-This document explains, one by one, the technologies that the project *actually uses so far*, and how each one fits in. It is meant to be read by someone who knows Python and basic machine learning but has not necessarily met these particular tools. Technologies that are planned but not yet used (ONNX export, the web demo) are left out; they will be added when they enter the code.
+This document explains, one by one, the technologies that the project *actually uses so far*, and how each one fits in. It is meant to be read by someone who knows Python and basic machine learning but has not necessarily met these particular tools. Technologies that are planned but not yet used (the web demo) are left out; they will be added when they enter the code.
 
 The reasons for each choice are recorded in the companion document, _Decision log_. Here the focus is on *how things work*.
 
@@ -12,9 +12,9 @@ The project turns a photo of a dish into a calorie estimate with an interval tha
 
 #pipeline((
   [Overhead photo \ 640 × 480],
-  [DINOv2-small \ (frozen, 384-d)],
-  [Ridge regression \ on log(1 + kcal)],
-  [Split conformal \ on `calib`],
+  [DINOv2-small \ (fine-tuned, ONNX)],
+  [log(1 + kcal) \ and embedding],
+  [Normalized conformal \ on `calib`],
   [Interval \ in kcal],
 ))
 
@@ -29,6 +29,8 @@ The project turns a photo of a dish into a calorie estimate with an interval tha
     [Image representation], [Vision Transformers, DINOv2], [@sec:vit],
     [Point prediction], [scikit-learn: standardization, ridge and quantile regression], [@sec:regression],
     [Uncertainty], [Split conformal prediction, normalized conformal, CQR], [@sec:conformal],
+    [Training], [Fine-tuning: AdamW, layer-wise decay, mixed precision], [@sec:finetune],
+    [Deployment], [ONNX, ONNX Runtime, int8 quantization], [@sec:onnx],
     [Analysis], [marimo, Polars, Altair / Vega-Lite], [@sec:analysis],
     [Documentation], [Typst], [@sec:typst],
   ),
@@ -390,6 +392,36 @@ The adaptive variants need residuals and embeddings of `train` dishes as if they
 
 #let ft = m.finetune
 With the chosen recipe (backbone learning rate #ft.best_recipe_lr, all blocks trained, calories only), the test error falls from #num(ft.point.frozen.test, d: 0) kcal with the frozen backbone to #num(ft.point.dinov2.test.mean, d: 0) ± #num(ft.point.dinov2.test.sd, d: 0) kcal over three seeds. Because conformal intervals are built from the model's errors, a better model gives narrower intervals at the same coverage: the median width of the normalized intervals drops from #num(ft.variants_frozen.at("normalized (log)").width_median, d: 0) to #num(ft.variants_finetuned.at("normalized (log)").width_median.mean, d: 0) kcal, while the coverage stays near 90%. The decision log has the full comparison.
+
+= Exporting the model: ONNX and quantization <sec:onnx>
+
+#let qz = m.quantization
+
+== ONNX and ONNX Runtime
+
+A PyTorch model is Python code plus weights; running it needs Python and PyTorch. *ONNX* (Open Neural Network Exchange) describes the same computation as a file: a graph of standard operations (matrix multiplication, softmax, layer normalization...) with the weights stored inside. Any *runtime* that implements those operations can execute it. *ONNX Runtime* is Microsoft's runtime; it runs on servers, phones and, as `onnxruntime-web`, in a browser through WebAssembly. That is what lets the demo run without a server.
+
+`torch.onnx.export` builds the graph by *tracing*: it runs the model once on an example input and records every operation. Python control flow is frozen at the values it had during that run, which is fine for a ViT, whose computation does not depend on the content of the image. The batch dimension is declared *dynamic*, so the same file accepts any number of images. The *opset* is the version of the operator set the graph uses; an older opset is supported by more runtimes.
+
+The exported graph includes the normalization by the backbone's mean and standard deviation, and returns two outputs: the prediction of $log(1 + "kcal")$ and the embedding that the difficulty and quantile models read. The exported model is checked against PyTorch on the same inputs.
+
+== Quantization
+
+The weights of the model are 32-bit floats. *Quantization* stores them as 8-bit integers instead. Each tensor gets a *scale* $s$ and a *zero point* $z$, and a real value $x$ is represented by the integer
+
+$ q = "round"(x \/ s) + z, quad q in {-128, dots, 127}, $
+
+which maps back to $x approx s (q - z)$. The file shrinks about four times, and integer matrix multiplication is faster on most CPUs. The price is a rounding error in every weight and activation.
+
+In *dynamic* quantization, used here, only the weights are quantized ahead of time. The activations (the intermediate values computed for each image) are quantized on the fly, with a scale computed from their own range for every input. *Static* quantization fixes the activation scales in advance from a set of example images: it is faster still, but needs that set and is more sensitive to choosing it well.
+
+Only the matrix multiplications are quantized, and they hold nearly all of a ViT's weights and compute: the file goes from #num(qz.models.fp32.mb, d: 0) to #num(qz.models.int8.mb, d: 0) MB, and one image takes #num(qz.models.int8.latency_ms, d: 0) ms instead of #num(qz.models.fp32.latency_ms, d: 0) ms on one CPU thread.
+
+== Quantization and the coverage guarantee
+
+To the conformal method, the quantized network is simply *another model*. Its predictions differ from the fp32 ones by #pct(qz.change.median, d: 1) in median, and by more than #pct(qz.change.p95, d: 0) for one dish in twenty. The average error hardly changes, because the differences go both ways, but every residual changes.
+
+The guarantee of split conformal holds for any fixed model, provided that the calibration scores are computed *with that same model*. So the int8 model is calibrated on its own predictions of `calib`, and keeps the guarantee exactly; its intervals are only a little wider, because rounding adds some noise to its errors. Reusing the calibration of the fp32 model would mix two models: the scores would lack the quantization noise, be slightly too small, and give intervals that cover a bit less than promised.
 
 = Analysis tools <sec:analysis>
 

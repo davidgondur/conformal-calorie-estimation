@@ -239,24 +239,33 @@ def resampled_adaptive_coverage(
     n_reps: int = 1000,
     respect_groups: bool = True,
     seed: int = 0,
+    calibrated_with: PointModelOutputs | None = None,
 ) -> dict[str, np.ndarray]:
     """Coverage of the four variants over random re-splits of ``calib`` + ``test``.
 
     All models stay fixed; only which dishes calibrate and which are tested
-    changes. Calibration keeps the size of ``calib``.
+    changes. Calibration keeps the size of ``calib``. With ``calibrated_with``,
+    the calibrating dishes use that model's predictions and embeddings while
+    the tested dishes use ``out``'s: a model deployed with another model's
+    calibration, such as a quantized copy.
     """
+    cal_out = out if calibrated_with is None else calibrated_with
     pool = out.parts["calib"] + out.parts["test"]
-    E = np.concatenate([out.emb["calib"], out.emb["test"]])
+    if cal_out.parts["calib"] + cal_out.parts["test"] != pool:
+        raise ValueError("both outputs must cover the same calib and test dishes")
     y = np.concatenate([out.kcal["calib"], out.kcal["test"]])
-    pred = np.concatenate([out.pred_log["calib"], out.pred_log["test"]])
-    sigma = difficulty.sigma(E)
-    lo, hi, _ = quantiles.predict(E)
     alpha = quantiles.alpha
+
+    def scored(o):
+        E = np.concatenate([o.emb["calib"], o.emb["test"]])
+        return np.concatenate([o.pred_log["calib"], o.pred_log["test"]]), difficulty.sigma(E), quantiles.predict(E)[:2]
+
+    (pred_c, sigma_c, (lo_c, hi_c)), (pred_t, sigma_t, (lo_t, hi_t)) = scored(cal_out), scored(out)
 
     def intervals(cal):
         return _four_variants(
-            y[cal], pred[cal], pred[~cal], sigma[cal], sigma[~cal],
-            (lo[cal], hi[cal]), (lo[~cal], hi[~cal]), alpha,
+            y[cal], pred_c[cal], pred_t[~cal], sigma_c[cal], sigma_t[~cal],
+            (lo_c[cal], hi_c[cal]), (lo_t[~cal], hi_t[~cal]), alpha,
         )
 
     groups = group_labels(pool, out.dishes) if respect_groups else None

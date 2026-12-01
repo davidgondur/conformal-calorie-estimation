@@ -10,10 +10,11 @@ Talk to the user, and write the README and notebook prose, in Spanish. Everythin
 
 - `uv run pytest -q`: tests use synthetic fixtures, no network or real data needed.
 - `uv run n5k-download`: fetches the overhead-RGB subset (~1.4 GB) into `data/nutrition5k/`.
+- `uv run python scripts/finetune_sweep.py all`: the fine-tuning runs (~2 h on one GPU) into `models/`; resumable, skips finished runs. `uv run n5k-export` then writes the fp32 and int8 ONNX models and their predictions to `models/onnx/`. `docs/make_figures.py` and the fine-tuning and quantization notebooks read both.
 - `uv run python docs/make_figures.py`, then `typst compile docs/decisions.typ` and `docs/technologies.typ`: the documents read every number from `docs/figures/metrics.json`. Regenerate it whenever the baseline changes; never type results into a `.typ` by hand.
 - When a decision is taken or reversed, add or update its entry in `docs/decisions.typ`. When a technology enters the code, explain it in `docs/technologies.typ`; that document only covers what the code actually uses.
 
-The modelling recipe (data preparation, ridge, difficulty and quantile models, conformal intervals, diagnostics) lives in `baseline.py`, `adaptive.py` and `conformal.py`. Notebooks and `docs/make_figures.py` import it; extend those modules rather than reimplementing logic in a consumer.
+The modelling recipe (data preparation, ridge, difficulty and quantile models, conformal intervals, diagnostics, fine-tuning, export) lives in `baseline.py`, `adaptive.py`, `conformal.py`, `finetune.py` and `export.py`. Notebooks and `docs/make_figures.py` import it; extend those modules rather than reimplementing logic in a consumer.
 
 Python is pinned to 3.13 because torch and onnxruntime have no 3.15 wheels.
 
@@ -23,6 +24,7 @@ Python is pinned to 3.13 because torch and onnxruntime have no 3.15 wheels.
 - `split_by_groups` keeps incremental-scan groups whole. Nutrition5k plates are built one ingredient at a time and each step is its own dish, so a random split leaks near-duplicates across partitions.
 - `calib` never influences the model: no early stopping, hyperparameter or model choice on it. That is what `val` is for.
 - `test` is never subdivided and is only used for final reporting.
+- Calibrate with the exact model that is deployed. The int8 ONNX model is calibrated on its own predictions of `calib`, not on fp32 or PyTorch ones (decision D25).
 - `clean_train` applies only to the training part, after splitting. `val`, `calib` and `test` keep their wrong labels so calibration still looks like test.
 
 ## Data gotchas

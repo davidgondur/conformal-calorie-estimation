@@ -52,14 +52,25 @@ from conformal_calorie_estimation.data import (
     official_splits,
     read_ids,
 )
+from conformal_calorie_estimation.export import (
+    latency_ms,
+    onnx_outputs,
+    onnx_paths,
+    with_calibration_from,
+)
 from conformal_calorie_estimation.features import DEFAULT_MODEL
-from conformal_calorie_estimation.finetune import finetuned_outputs, run_summary
+from conformal_calorie_estimation.finetune import (
+    finetuned_outputs,
+    load_config,
+    run_summary,
+)
 
 PROJECT = Path(__file__).resolve().parent.parent
 ROOT = PROJECT / "data" / "nutrition5k"
 FEATURES = PROJECT / "data" / "features"
 OUT = PROJECT / "docs" / "figures"
 MODELS = PROJECT / "models"
+ONNX_DIR = MODELS / "onnx"
 SEEDS = (0, 1, 2)
 SEED, ALPHA = 0, 0.1
 N_REPS = 1000
@@ -256,6 +267,57 @@ def finetune_section(frozen, frozen_difficulty, frozen_quantiles) -> dict:
         "variants_dinov3": dinov3_variants,
         "spearman_finetuned": {"min": min(spearman.values()), "max": max(spearman.values())},
         "resampled_export": resampled,
+    }
+
+
+def quantization_section(run_dir: Path) -> dict:
+    """fp32 against int8 ONNX, as in notebooks/quantization.py."""
+    fp32, int8 = onnx_outputs(run_dir, "fp32", ONNX_DIR), onnx_outputs(run_dir, "int8", ONNX_DIR)
+    paths = onnx_paths(run_dir, ONNX_DIR)
+    size = load_config(run_dir).img_size
+    models = {
+        p: {"mb": path.stat().st_size / 2**20, "latency_ms": latency_ms(path, size), "mae_test": kcal_mae(o, "test"),
+            "mae_val": kcal_mae(o, "val")}
+        for (p, path), o in zip(paths.items(), (fp32, int8), strict=True)
+    }
+    d = np.concatenate([int8.pred_log[p] - fp32.pred_log[p] for p in fp32.parts])
+    rel = np.expm1(np.abs(d))
+    pt = finetuned_outputs(run_dir)
+    pt_rel = np.expm1(np.abs(np.concatenate([pt.pred_log[p] - fp32.pred_log[p] for p in fp32.parts])))
+
+    difficulty, quantiles = fit_difficulty(fp32), fit_quantiles(fp32, ALPHA)
+    scenarios = {"fp32": (fp32, None), "int8 recalibrated": (int8, None), "int8, fp32 calibration": (int8, fp32)}
+    test, resampled = {}, {}
+    for name, (o, cal) in scenarios.items():
+        dep = o if cal is None else with_calibration_from(o, cal)
+        ints = adaptive_intervals(dep, difficulty, quantiles, ALPHA)
+        test[name] = {ALL_LABELS[v]: {"coverage": coverage(o.kcal["test"], lo, hi), "width_median": float(np.median(hi - lo)),
+                                      "interval_score": interval_score(o.kcal["test"], lo, hi, ALPHA)}
+                      for v, (lo, hi) in ints.items()}
+        r = resampled_adaptive_coverage(o, difficulty, quantiles, n_reps=N_REPS, seed=SEED, calibrated_with=cal)
+        resampled[name] = {ALL_LABELS[v]: {"mean": float(c.mean()), "sd": float(c.std())} for v, c in r.items()}
+
+    rows = [{"scenario": n, "variant": v, "mean": x["mean"]} for n, r in resampled.items() for v, x in r.items()]
+    target = 1 - ALPHA
+    points = alt.Chart(pl.DataFrame(rows)).mark_point(filled=True, size=60, opacity=1).encode(
+        x=alt.X("scenario:N", sort=list(scenarios), title=None, axis=alt.Axis(labelAngle=0, labelLimit=200)),
+        xOffset=alt.XOffset("variant:N", sort=list(ALL_COLORS)),
+        color=alt.Color("variant:N", scale=alt.Scale(domain=list(ALL_COLORS), range=list(ALL_COLORS.values())), title=None),
+        y=alt.Y("mean:Q", scale=alt.Scale(domain=[target - 0.03, target + 0.015]), axis=alt.Axis(format=".0%"),
+                title="Mean coverage over re-splits"),
+    )
+    rule = alt.Chart(pl.DataFrame({"y": [target]})).mark_rule(color=INK, strokeDash=[4, 4], strokeWidth=1).encode(y="y:Q")
+    save((points + rule).properties(width=440, height=220), "quantization_coverage")
+
+    stale = resampled["int8, fp32 calibration"]
+    worst = min(stale, key=lambda v: stale[v]["mean"])
+    return {
+        "models": models,
+        "change": {"median": float(np.median(rel)), "p95": float(np.quantile(rel, 0.95)), "max": float(rel.max())},
+        "change_bf16": {"median": float(np.median(pt_rel)), "max": float(pt_rel.max())},
+        "test": test,
+        "resampled": resampled,
+        "stale_worst": {"variant": worst, **stale[worst]},
     }
 
 
@@ -568,8 +630,10 @@ def main() -> None:
         "adaptive": adaptive_metrics,
         "finetune": finetune_section(outputs, difficulty, qfit) if (MODELS / "dinov2_s0" / "outputs.npz").exists() else None,
     }
+    if metrics["finetune"] and onnx_paths(MODELS / f"dinov2_s{metrics['finetune']['export_seed']}", ONNX_DIR)["int8"].exists():
+        metrics["quantization"] = quantization_section(MODELS / f"dinov2_s{metrics['finetune']['export_seed']}")
     (OUT / "metrics.json").write_text(json.dumps(metrics, indent=2, ensure_ascii=False))
-    print(json.dumps({k: v for k, v in (metrics["finetune"] or {}).items() if k != "search"}, indent=1))
+    print(json.dumps(metrics.get("quantization"), indent=1))
 
 
 if __name__ == "__main__":

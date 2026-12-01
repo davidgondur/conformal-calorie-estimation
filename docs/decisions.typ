@@ -51,6 +51,9 @@ All numbers come from `docs/figures/metrics.json`, which `uv run python docs/mak
     [D20], [Recipe chosen by a small grid on `val`], [@sec:finetune],
     [D21], [Fold runs give the adaptive variants honest training data], [@sec:finetune],
     [D22], [Fine-tuned DINOv2 as the model to export], [@sec:finetune],
+    [D23], [ONNX graph with normalization inside and two outputs], [@sec:export],
+    [D24], [Dynamic int8 quantization of the matrix multiplications], [@sec:export],
+    [D25], [Calibrate the model that is deployed: int8, on its own outputs], [@sec:export],
   ),
   caption: [Summary of decisions.],
 )
@@ -405,6 +408,68 @@ The frozen backbone was the main limit of the baseline. The DINOv2 ViT-S/14 was 
   caption: [Interval score and median width on test of each variant, frozen baseline against fine-tuned DINOv2 (mean of 3 seeds). Lower is better in both panels.],
 ) <fig:finetune-variants>
 
+= Export and quantization <sec:export>
+
+#let qz = m.quantization
+#let qm(p) = qz.models.at(p)
+#let qt(s, v) = qz.test.at(s).at(v)
+#let qr(s, v) = qz.resampled.at(s).at(v)
+
+The model chosen in D22 is exported to ONNX for the browser, in full precision (fp32) and quantized to 8-bit integers (int8). Both models predict every partition again, so the conformal variants can be calibrated on the exported model itself. The commands are in `export.py` (`uv run n5k-export`) and the analysis is in `notebooks/quantization.py`.
+
+#figure(
+  table(
+    columns: (1fr, auto, auto, auto, auto),
+    align: (left, right, right, right, right),
+    table.header[Model][Size (MB)][CPU latency (ms)][test MAE (kcal)][Normalized median width (kcal)],
+    [ONNX fp32], num(qm("fp32").mb, d: 0), num(qm("fp32").latency_ms, d: 0), num(qm("fp32").mae_test), num(qt("fp32", NORM).width_median, d: 0),
+    [ONNX int8], num(qm("int8").mb, d: 0), num(qm("int8").latency_ms, d: 0), num(qm("int8").mae_test), num(qt("int8 recalibrated", NORM).width_median, d: 0),
+  ),
+  caption: [The two exported models. Latency is the median time for one image on one CPU thread with ONNX Runtime, a rough proxy for the browser. The width is that of the normalized intervals on test, each model calibrated on its own outputs, $alpha = #num(m.alpha)$.],
+) <tab:quantization>
+
+#decision("D23", [ONNX graph with normalization inside and two outputs],
+  chosen: [Export with PyTorch's TorchScript-based exporter at opset 17 and a dynamic batch size. The graph takes the resized and centre-cropped photo with values in [0, 1], normalizes it itself, and returns both the prediction of $log(1 + "kcal")$ and the 384-dimensional embedding.],
+  alternatives: [The newer `torch.export`-based exporter; normalizing in the browser; returning only the prediction.],
+  why: [
+    - The TorchScript exporter needs no extra dependency (the newer one needs `onnxscript`) and the fp32 model matches PyTorch to about $10^(-7)$ on random inputs. Opset 17 is well supported by `onnxruntime-web`.
+    - Every preprocessing step moved into the graph is one the browser cannot get wrong. Only the resize and the division by 255 remain in JavaScript.
+    - Normalized conformal and CQR need the embedding to compute each dish's difficulty and quantiles (D17, D18).
+  ],
+  evidence: [The PyTorch predictions of the fine-tuning notebook were made in bfloat16; the fp32 export differs from them by #pct(qz.change_bf16.median, d: 1) in median and at most #pct(qz.change_bf16.max, d: 0). Small, but enough to recalibrate on the exported model (D25).],
+)
+
+#decision("D24", [Dynamic int8 quantization of the matrix multiplications],
+  chosen: [Quantize with ONNX Runtime's dynamic quantization: the weights of every `MatMul` are stored as int8, and activations are quantized on the fly. The patch-embedding convolution stays in fp32.],
+  alternatives: [Static quantization, which fixes the activation ranges from a set of calibration images; float16 weights; quantizing the convolution too.],
+  why: [
+    - Almost all the weights and compute of a ViT are in its matrix multiplications, so quantizing them alone gives most of the gain: the model shrinks from #num(qm("fp32").mb, d: 0) to #num(qm("int8").mb, d: 0) MB and runs about twice as fast on CPU (@tab:quantization).
+    - Dynamic quantization needs no image set to choose ranges. Using `train` images would be legitimate, but it is one more choice to justify for a small gain.
+    - The quantized convolution (`ConvInteger`) is not available in every ONNX Runtime build, including some web ones.
+  ],
+  evidence: [The test MAE barely moves (#num(qm("fp32").mae_test) → #num(qm("int8").mae_test) kcal), but individual predictions do: the int8 prediction differs from the fp32 one by #pct(qz.change.median, d: 1) in median, #pct(qz.change.p95, d: 0) at the 95th percentile and up to #pct(qz.change.max, d: 0).],
+)
+
+#decision("D25", [Calibrate the model that is deployed: int8, on its own outputs],
+  chosen: [Publish the int8 model, with the conformal scores computed from the int8 model's own predictions and embeddings of `calib`. The difficulty and quantile models are the same for both precisions: they are trained once on the fp32 honest data and only applied to each model's embeddings.],
+  alternatives: [Publishing fp32; publishing int8 with the calibration computed on fp32 (or on the PyTorch predictions).],
+  why: [
+    - The guarantee assumes that `calib` and new dishes pass through the same fixed model. Quantization changes the model, so a calibration done without it measures residuals that lack the quantization noise. They are slightly too small, and so are the intervals.
+    - Recalibrating costs one pass over #m.n.calib images and restores the guarantee. What remains is a small loss of precision: intervals about #pct(qt("int8 recalibrated", NORM).width_median / qt("fp32", NORM).width_median - 1, d: 0) wider than with fp32, in exchange for a model four times smaller and twice as fast to download and run in a browser.
+  ],
+  evidence: [
+    Over #thousands(m.resampling.n_reps) re-splits of `calib` + `test` (@fig:quantization), recalibrated int8 keeps every variant's mean coverage at #pct(1 - m.alpha, d: 0) (normalized: #pct(qr("int8 recalibrated", NORM).mean)). With the fp32 calibration, the three log-scale variants fall short, down to #pct(qz.stale_worst.mean) on average for #qz.stale_worst.variant; only the additive one stays on target (#pct(qr("int8, fp32 calibration", ADD).mean)). A single test split could not show this: the standard deviation between re-splits is about #pct(qz.stale_worst.sd, d: 0).
+
+    The additive variant is barely affected because its threshold is set by large dishes, whose error in kcal dwarfs a few percent of relative change.
+  ],
+  consequences: [Quantization does not break coverage; it only widens the intervals, as long as calibration is redone on the quantized model. The browser demo ships the int8 model and its calibration data.],
+)
+
+#figure(
+  image("figures/quantization_coverage.svg", width: 85%),
+  caption: [Mean coverage of each variant over #thousands(m.resampling.n_reps) re-splits of `calib` + `test` for the three calibration scenarios, $alpha = #num(m.alpha)$. The dashed line is the target.],
+) <fig:quantization>
+
 = Tooling and documentation <sec:tooling>
 
 #decision("D13", [marimo, Polars and Altair for analysis],
@@ -429,7 +494,6 @@ The frozen backbone was the main limit of the baseline. The DINOv2 ViT-S/14 was 
 + *Grouping.* Is there a better signal than ingredients and timestamps for the official incremental groups?
 + *Difficulty model.* Can a better $hat(sigma)$ (for example $k$-nearest neighbours in embedding space) make normalized conformal clearly better than CQR?
 + *Fine-tuning.* Does a learning rate above #ft.max_search_lr improve the recipe further, and would a recipe tuned for DINOv3 overtake DINOv2?
-+ *Quantization.* Does exporting the model to int8 ONNX break coverage, or only widen the intervals?
 
 #pagebreak()
 #bibliography("bibliography.bib", title: "References")

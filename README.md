@@ -74,7 +74,13 @@ En desarrollo. Hecho hasta ahora:
   uv run python scripts/finetune_sweep.py all   # 33 entrenamientos, ~2 h en una GPU → models/
   ```
 
-Pendiente: exportación a ONNX (fp32 e int8) y la demo web. Las decisiones y los resultados están en `docs/decisions.typ`.
+- Exportación a ONNX (fp32 e int8) y efecto de la cuantización en la cobertura (`notebooks/quantization.py`):
+
+  ```bash
+  uv run n5k-export   # models/dinov2_s0 → models/onnx/{dinov2_s0_fp32,dinov2_s0_int8}.onnx
+  ```
+
+Pendiente: la demo web. Las decisiones y los resultados están en `docs/decisions.typ`.
 
 ## Licencia
 
