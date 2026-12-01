@@ -2,7 +2,7 @@
 
 Estimación de las **calorías de un plato** a partir de una foto, con **intervalos de predicción con garantía de cobertura** (Conformal Prediction). Un Vision Transformer exportado a **ONNX** hace la inferencia directamente en el navegador.
 
-> Portfolio — [davidgondur.github.io](https://davidgondur.github.io)
+> **Demo:** [davidgondur.github.io/conformal-calorie-estimation](https://davidgondur.github.io/conformal-calorie-estimation/) · Portfolio — [davidgondur.github.io](https://davidgondur.github.io)
 
 ## Qué muestra
 
@@ -10,15 +10,15 @@ Estimación de las **calorías de un plato** a partir de una foto, con **interva
 - **Intervalos adaptativos**: comparación entre split conformal básico (ancho fijo), conformal normalizado y CQR (Conformalized Quantile Regression). Una ensalada sencilla recibe un intervalo estrecho y un guiso opaco uno ancho.
 - **Dónde duda el modelo**: relación entre el ancho del intervalo y las características del plato (masa total, número de ingredientes).
 - **Efecto de la cuantización**: ¿pasar el modelo ONNX de fp32 a int8 rompe la cobertura o solo ensancha los intervalos?
-- **Demo interactiva sin servidor**: inferencia en el navegador con `onnxruntime-web` y un slider de α que recalcula el intervalo al instante.
+- **Demo interactiva sin servidor**: inferencia en el navegador con `onnxruntime-web` y un selector de nivel de cobertura (50, 80, 90 y 95 %) que recalcula el intervalo al instante.
 
 ## Stack
 
 - **Modelo**: DINOv2-small (ViT-S/14, vía `timm`) con fine-tuning en PyTorch.
 - **Exportación**: ONNX (fp32 e int8).
-- **Conformal**: calibración offline en Python (MAPIE / TorchCP / implementación propia).
-- **Web**: Quarto + Observable JS + `onnxruntime-web`, publicada en GitHub Pages.
-- **Análisis** (opcional): notebooks de marimo para los experimentos de cobertura.
+- **Conformal**: implementación propia en Python (`conformal.py`, `adaptive.py`) y en JavaScript para el navegador (`web/lib/`).
+- **Web**: Quarto + Observable JS + Observable Plot + `onnxruntime-web`, publicada en GitHub Pages con GitHub Actions.
+- **Análisis**: notebooks de marimo, Polars y Altair. **Documentación**: Typst (`docs/`).
 
 ## Dataset
 
@@ -63,7 +63,7 @@ Reglas:
 
 ## Estado
 
-En desarrollo. Hecho hasta ahora:
+Hecho:
 
 - Descarga, particiones y limpieza (`notebooks/EDA.py`).
 - Baseline con DINOv2 congelado + ridge e intervalos conformales aditivos y multiplicativos (`notebooks/baseline.py`).
@@ -86,8 +86,18 @@ En desarrollo. Hecho hasta ahora:
   uv run n5k-demo-assets --check   # escribe calibration.json y prueba el camino del navegador con las fotos de test
   ```
 
-Pendiente: la página de la demo y su publicación. Las decisiones y los resultados están en `docs/decisions.typ`.
+- La página de la demo (`web/index.qmd`), publicada en GitHub Pages:
+
+  ```bash
+  npm install --prefix web                     # onnxruntime-web, con la versión que carga la página
+  uv run n5k-demo-assets                       # calibración con el motor del navegador, ejemplos y cifras
+  mkdir -p web/models && cp models/onnx/dinov2_s0_int8.onnx web/models/
+  quarto preview web                           # vista local
+  quarto render web && uv run --with playwright python scripts/check_web.py   # comprobación en Chromium
+  ```
+
+  El workflow `pages` descarga el modelo de la *release* `model-v1` del repositorio, compila los documentos y publica la web. Las decisiones y los resultados están en `docs/decisions.typ`.
 
 ## Licencia
 
-Código: por definir. Dataset: CC BY 4.0 (Google Research).
+Código: MIT (`LICENSE`). Dataset: CC BY 4.0 (Google Research). Modelo base DINOv2: Apache 2.0 (Meta AI).

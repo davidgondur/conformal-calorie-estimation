@@ -56,6 +56,10 @@ All numbers come from `docs/figures/metrics.json`, which `uv run python docs/mak
     [D25], [Calibrate the model that is deployed: int8, on its own outputs], [@sec:export],
     [D26], [Reimplement the training preprocessing in JavaScript, bit for bit], [@sec:demo],
     [D27], [Ship the calibration scores, not a table of intervals], [@sec:demo],
+    [D28], [Calibrate with the browser's runtime, pinned], [@sec:demo],
+    [D29], [One Quarto page in Spanish, with Observable JS], [@sec:demo],
+    [D30], [Host the model in a GitHub release and serve it from the site], [@sec:demo],
+    [D31], [Tests in CI, browser check locally], [@sec:demo],
   ),
   caption: [Summary of decisions.],
 )
@@ -477,7 +481,7 @@ The model chosen in D22 is exported to ONNX for the browser, in full precision (
 
 #let bc = m.browser_check
 
-The demo runs the int8 model in the browser with `onnxruntime-web` and computes the interval there, so a slider on $alpha$ can update it instantly. Two pieces of Python therefore have to be rewritten in JavaScript: the image preprocessing and the conformal interval (`web/lib/`). `uv run n5k-demo-assets` writes the data they need to `web/assets/calibration.json`.
+The demo (`web/index.qmd`) runs the int8 model in the browser with `onnxruntime-web` and computes the interval there, so changing the coverage level updates it instantly. Two pieces of Python therefore have to be rewritten in JavaScript: the image preprocessing and the conformal interval (`web/lib/`). `uv run n5k-demo-assets` writes the data they need to `web/assets/calibration.json`.
 
 #decision("D26", [Reimplement the training preprocessing in JavaScript, bit for bit],
   chosen: [Resize the photo in JavaScript with the same algorithm as the Python evaluation transform: shorter side to 224 with PyTorch's antialiased bicubic kernel for 8-bit images (16-bit fixed-point weights, an 8-bit image between the horizontal and the vertical pass), centre crop with Python's rounding of halves to even, and scaling by $1 \/ 255$ rounded to float32. Tests run the JavaScript in Node and require identical output to torchvision.],
@@ -487,7 +491,7 @@ The demo runs the int8 model in the browser with `onnxruntime-web` and computes 
     - The int8 model makes "slightly" matter. An early version of the JavaScript divided by 255 instead of multiplying by its float32 rounding; the pixels differed by half a unit in the last place, and yet some predictions moved visibly, because a tiny change in the input can flip the rounding of an activation.
     - ONNX's `Resize` gains antialiasing only at opset 18 and computes in floating point, not in PyTorch's 8-bit fixed point, so a resize inside the graph would not reproduce the training images exactly either.
   ],
-  evidence: [On all #bc.n test photos, the browser path (decoded photo, JavaScript preprocessing, int8 model, JavaScript interval) gives exactly the predictions of the Python path (largest difference #num(bc.max_abs_pred_log_diff, d: 1)) and the same coverage, #pct(bc.coverage_browser).],
+  evidence: [On the #bc.n test photos, the JavaScript preprocessing matches torchvision bit for bit for #bc.preprocessing_identical of them.],
   consequences: [Uploaded photos are decoded by the browser. JPEG decoders and colour management can differ slightly between browsers; the example photos of the demo are not affected.],
 )
 
@@ -495,10 +499,52 @@ The demo runs the int8 model in the browser with `onnxruntime-web` and computes 
   chosen: [`calibration.json` holds the sorted calibration scores of the normalized and multiplicative variants (#m.n.calib each), and the difficulty model folded into one linear map of the embedding, $log hat(sigma) = w dot e + b$, with its floor. The browser computes the conformal quantile for whatever $alpha$ the slider shows.],
   alternatives: [Precomputing the quantile for a grid of $alpha$ values; shipping CQR as well; shipping the standardization and the ridge separately.],
   why: [
-    - With the scores, any $alpha$ is exact and the file is only #num(bc.calibration_kb, d: 0) KB. The quantile is one sorted-array lookup, cheap enough to run on every slider move.
+    - With the scores, any $alpha$ is exact and the file is only #num(bc.calibration_kb, d: 0) KB. The quantile is one sorted-array lookup, cheap enough to recompute whenever the coverage level changes.
     - Normalized conformal is the variant the demo is built around (D22). The multiplicative one costs one more array and lets the demo show what adapting to each dish adds.
     - CQR needs a pair of quantile models for every $alpha$, which would defeat a free slider.
     - Folding standardization and ridge into one linear map is exact and leaves one dot product for the browser.
+  ],
+)
+
+#decision("D28", [Calibrate with the browser's runtime, pinned],
+  chosen: [Compute the deployed model's predictions of `calib` and `test` with the browser's own code: the JavaScript preprocessing and `onnxruntime-web` (WebAssembly, one thread), run in Node.js. The page loads exactly the version of `onnxruntime-web` pinned in `web/package.json`, and a test fails if the two differ.],
+  alternatives: [Calibrating on native ONNX Runtime's predictions (the Python package).],
+  why: [
+    - The integer kernels of native ONNX Runtime and of its WebAssembly build do not give the same int8 results. The difference is the same kind of model change as quantization itself (D25): calibrating on the native predictions would calibrate a model the browser does not run.
+    - Node runs the same `.wasm` file as the browser, so its predictions are the browser's. The version pin keeps it that way: a new release could change the kernels.
+  ],
+  evidence: [On the test photos, the int8 predictions of the two runtimes differ by #num(bc.int8_runtime_median_diff, d: 3) in median and up to #num(bc.int8_runtime_max_diff, d: 2) in $log(1 + "kcal")$; in fp32 they agree to #num(bc.fp32_runtime_max_diff * 1e6, d: 0) $times 10^(-6)$. With the calibration computed in Node, the shipped intervals cover #pct(bc.coverage_test_90) of the test dishes at the 90% level.],
+  consequences: [Calibrating takes about three minutes (one photo at a time in WebAssembly). Upgrading `onnxruntime-web` means recalibrating: `uv run n5k-demo-assets`.],
+)
+
+#decision("D29", [One Quarto page in Spanish, with Observable JS],
+  chosen: [A single Quarto page (`web/index.qmd`) in Spanish: the demo first, then sections on uncertainty, conformal prediction, the four methods, foundation models, training, and the path to the browser. Interactive parts are Observable JS cells; charts use Observable Plot. Every number comes from `web/assets/results.json`, written by `n5k-demo-assets` from `metrics.json`. The coverage level offers 50, 80, 90 and 95%.],
+  alternatives: [A hand-written HTML page; several pages; a free slider on $alpha$; reusing the SVG figures of these documents.],
+  why: [
+    - Observable JS cells are reactive: changing the photo, the level or the variant recomputes exactly what depends on it, without wiring events by hand. Quarto handles the prose, maths and layout.
+    - The README and notebooks are in Spanish; the page follows them. These documents stay in English.
+    - Four familiar levels are easier to read than a continuous $alpha$, and each one is exact (D27).
+    - The SVG figures are in English and static; the page recomputes its charts from the same numbers instead.
+  ],
+)
+
+#decision("D30", [Host the model in a GitHub release and serve it from the site],
+  chosen: [Upload the int8 model to a release (`model-v1`). The Pages workflow downloads it at build time and publishes it with the page, so the browser fetches it from the same origin.],
+  alternatives: [Committing the model to git; fetching it from the release directly; Hugging Face Hub.],
+  why: [
+    - Each re-export would add #num(qz.models.int8.mb, d: 0) MB to the git history forever.
+    - Release downloads do not send CORS headers, so a page cannot fetch them directly.
+    - Hugging Face would add an account and a service for a single file.
+  ],
+  consequences: [A new model needs a new release tag and the tag updated in `.github/workflows/pages.yml`.],
+)
+
+#decision("D31", [Tests in CI, browser check locally],
+  chosen: [Two workflows. `tests` runs ruff and pytest (including the JavaScript through Node) on every push. `pages` compiles these documents, renders the page and deploys it. A local script (`scripts/check_web.py`) opens the built page in Chromium with Playwright, clicks every example and requires its prediction to equal the calibrated one, with no console errors.],
+  alternatives: [Running the browser check in CI; no browser check.],
+  why: [
+    - The unit tests cover the preprocessing and the intervals, but not the page itself: the model download, the runtime from the CDN and the reactive cells.
+    - The browser check needs the trained model and about 150 MB of browser download, so it stays out of CI and runs before publishing.
   ],
 )
 

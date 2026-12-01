@@ -17,14 +17,13 @@ export function difficulty(emb, { weights, bias, floor }) {
   return Math.max(Math.exp(z), floor);
 }
 
-// Interval in kcal for one dish. `predLog` is the model's log1p(kcal) prediction,
-// `emb` its embedding, `variant` "normalized" or "multiplicative".
-export function interval(predLog, emb, alpha, calibration, variant = "normalized") {
+// Interval in kcal from the log1p(kcal) prediction and the dish's difficulty
+// (sigma = 1 for the multiplicative variant, which does not adapt).
+export function intervalFromSigma(predLog, sigma, alpha, calibration, variant = "normalized") {
   const scores = calibration.scores[variant];
   if (!scores) throw new Error(`unknown variant: ${variant}`);
   const q = conformalQuantile(scores, alpha);
-  const sigma = variant === "normalized" ? difficulty(emb, calibration.difficulty) : 1;
-  const half = q * sigma;
+  const half = q * (variant === "normalized" ? sigma : 1);
   return {
     pred: Math.max(Math.expm1(predLog), 0),
     lower: Math.max(Math.expm1(predLog - half), 0),
@@ -32,4 +31,10 @@ export function interval(predLog, emb, alpha, calibration, variant = "normalized
     sigma,
     q,
   };
+}
+
+// Interval in kcal for one dish. `predLog` is the model's log1p(kcal) prediction,
+// `emb` its embedding, `variant` "normalized" or "multiplicative".
+export function interval(predLog, emb, alpha, calibration, variant = "normalized") {
+  return intervalFromSigma(predLog, difficulty(emb, calibration.difficulty), alpha, calibration, variant);
 }

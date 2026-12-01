@@ -11,7 +11,8 @@ Talk to the user, and write the README and notebook prose, in Spanish. Everythin
 - `uv run pytest -q`: tests use synthetic fixtures, no network or real data needed.
 - `uv run n5k-download`: fetches the overhead-RGB subset (~1.4 GB) into `data/nutrition5k/`.
 - `uv run python scripts/finetune_sweep.py all`: the fine-tuning runs (~2 h on one GPU) into `models/`; resumable, skips finished runs. `uv run n5k-export` then writes the fp32 and int8 ONNX models and their predictions to `models/onnx/`. `docs/make_figures.py` and the fine-tuning and quantization notebooks read both.
-- `uv run n5k-demo-assets --check`: writes `web/assets/calibration.json` from the int8 outputs and runs the browser path on the test photos. Rerun it after `n5k-export`; `docs/make_figures.py` repeats the check when Node.js is available.
+- `npm install --prefix web`, then `uv run n5k-demo-assets [--check]`: writes `web/assets/*.json` and `web/examples/`. The calibration predictions are made with the browser's runtime (onnxruntime-web in Node). Rerun it after `n5k-export`, and after `docs/make_figures.py` so `results.json` has the current numbers.
+- Web page: copy the int8 model to `web/models/`, `quarto render web`, then `uv run --with playwright python scripts/check_web.py` (needs `playwright install chromium`). CI downloads the model from the `model-v1` release instead.
 - `uv run python docs/make_figures.py`, then `typst compile docs/decisions.typ` and `docs/technologies.typ`: the documents read every number from `docs/figures/metrics.json`. Regenerate it whenever the baseline changes; never type results into a `.typ` by hand.
 - When a decision is taken or reversed, add or update its entry in `docs/decisions.typ`. When a technology enters the code, explain it in `docs/technologies.typ`; that document only covers what the code actually uses.
 
@@ -33,6 +34,8 @@ Python is pinned to 3.13 because torch and onnxruntime have no 3.15 wheels.
 - `preprocess.js` and `conformal.js` must give exactly what Python gives; `tests/test_demo.py` runs them through Node (`web/tests/harness.mjs`). Change both sides together.
 - Do not replace the JavaScript resize with a canvas: the int8 model amplifies even 1-ulp input differences (decision D26).
 - Dynamic int8 output depends on the batch. Anything that calibrates or checks the deployed model predicts one photo at a time.
+- Native ONNX Runtime and onnxruntime-web give different int8 results. Calibrate the demo with the browser runtime (`demo.web_outputs`), and keep `ORT_VERSION` in `web/index.qmd` equal to `web/package.json` (`tests/test_web.py` checks it).
+- Every number on the page comes from `web/assets/results.json`; never type results into `index.qmd`. Page prose is in Spanish.
 
 ## Data gotchas
 

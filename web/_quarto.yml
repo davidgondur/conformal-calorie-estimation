@@ -1,0 +1,34 @@
+project:
+  type: default
+  render:
+    - index.qmd
+  output-dir: _site
+  # Served next to the page. models/ is not in git: CI downloads the ONNX
+  # model from the model-v1 release, and docs/ gets the compiled PDFs.
+  resources:
+    - lib/
+    - assets/
+    - examples/
+    - models/
+    - docs/
+    - "!node_modules/"
+    - "!package*.json"
+    - "!tests/"
+
+lang: es
+format:
+  html:
+    theme: [cosmo, styles.scss]
+    toc: true
+    toc-location: left
+    toc-depth: 2
+    toc-title: Contenido
+    number-sections: false
+    page-layout: article
+    smooth-scroll: true
+    html-math-method: katex
+    anchor-sections: true
+    link-external-newwindow: true
+
+execute:
+  echo: false

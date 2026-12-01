@@ -4,6 +4,7 @@ import shutil
 
 import numpy as np
 import pytest
+from conftest import tiny
 from PIL import Image
 
 from conformal_calorie_estimation.adaptive import PointModelOutputs, fit_difficulty
@@ -12,13 +13,22 @@ from conformal_calorie_estimation.conformal import (
     normalized_interval,
 )
 from conformal_calorie_estimation.demo import (
+    WEB,
     calibration_scores,
     demo_payload,
     difficulty_linear,
     js_intervals,
+    js_predict,
     js_preprocess,
+    select_examples,
 )
-from conformal_calorie_estimation.export import onnx_transform
+from conformal_calorie_estimation.export import (
+    export_fp32,
+    onnx_predict,
+    onnx_transform,
+    session,
+)
+from conformal_calorie_estimation.finetune import train
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is needed to run the browser code")
 
@@ -92,3 +102,31 @@ def test_calibration_scores_use_the_given_outputs():
     r = np.abs(np.log1p(out.kcal["calib"]) - out.pred_log["calib"])
     np.testing.assert_allclose(s["multiplicative"], np.sort(r))
     np.testing.assert_allclose(s["normalized"], np.sort(r / fit.sigma(out.emb["calib"])))
+
+
+def test_examples_cover_every_quartile_and_include_a_miss():
+    rng = np.random.default_rng(0)
+    pred = rng.uniform(0, 800, 400)
+    covered = rng.random(400) > 0.05
+    picks = select_examples(pred, covered, per_group=3)
+    assert picks == select_examples(pred, covered, per_group=3)  # deterministic
+    edges = np.quantile(pred, [0.25, 0.5, 0.75])
+    assert np.bincount(np.digitize(pred[picks], edges), minlength=4).tolist() == [3, 3, 3, 3]
+    assert not covered[picks].all()
+
+
+@pytest.mark.skipif(not (WEB / "node_modules" / "onnxruntime-web").exists(), reason="run npm install in web/")
+def test_browser_runtime_matches_python_in_fp32(root, tmp_path):
+    """onnxruntime-web (WebAssembly) and native ONNX Runtime agree in fp32."""
+    run = train(tiny(root, tmp_path, name="run", epochs=1, save_weights=True))
+    path = tmp_path / "run_fp32.onnx"
+    export_fp32(run, path)
+    rng = np.random.default_rng(0)
+    images = [rng.integers(0, 256, (30 + k, 40, 4), dtype=np.uint8) for k in range(3)]
+    pred, emb = js_predict(path, images, size=32)
+    sess = session(path)
+    for k, img in enumerate(images):
+        x = onnx_transform(32)(Image.fromarray(img[..., :3])).numpy()[None]
+        p, e = onnx_predict(sess, x)
+        np.testing.assert_allclose(pred[k], p[0], atol=1e-5)
+        np.testing.assert_allclose(emb[k], e[0], atol=1e-5)

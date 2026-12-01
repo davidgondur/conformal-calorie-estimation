@@ -867,13 +867,13 @@
     "models": {
       "fp32": {
         "mb": 82.63767051696777,
-        "latency_ms": 43.959982500382466,
+        "latency_ms": 43.85268199894199,
         "mae_test": 47.14937534112528,
         "mae_val": 50.645460396491444
       },
       "int8": {
         "mb": 21.95120620727539,
-        "latency_ms": 19.443265499830886,
+        "latency_ms": 19.34220200018899,
         "mae_test": 47.28118549125479,
         "mae_val": 50.57519370001011
       }
@@ -1020,10 +1020,11 @@
   },
   "browser_check": {
     "n": 507,
-    "max_abs_pred_log_diff": 0.0,
-    "max_rel_bound_diff": 3.960030624404272e-15,
-    "coverage_browser": 0.9171597633136095,
-    "coverage_python": 0.9171597633136095,
-    "calibration_kb": 30.7978515625
+    "preprocessing_identical": 507,
+    "int8_runtime_max_diff": 0.1272730827331543,
+    "int8_runtime_median_diff": 0.018797874450683594,
+    "fp32_runtime_max_diff": 4.76837158203125e-06,
+    "coverage_test_90": 0.9171597633136095,
+    "calibration_kb": 30.7509765625
   }
 }

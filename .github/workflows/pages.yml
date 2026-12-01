@@ -1,0 +1,61 @@
+name: pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - "docs/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The model is too large for git: it lives in the model-v1 release and is
+      # served from the site itself (release assets have no CORS headers).
+      - name: Download the ONNX model
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          file=$(jq -r .model.file web/assets/calibration.json)
+          gh release download model-v1 --pattern "$file" --dir web/models
+
+      - uses: typst-community/setup-typst@v4
+      - name: Compile the documents
+        run: |
+          sudo apt-get update && sudo apt-get install -y fonts-adobe-sourcesans3
+          mkdir -p web/docs
+          typst compile docs/decisions.typ web/docs/decisions.pdf
+          typst compile docs/technologies.typ web/docs/technologies.pdf
+
+      - uses: quarto-dev/quarto-actions/setup@v2
+        with:
+          version: 1.11.9
+      - run: quarto render web
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/_site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

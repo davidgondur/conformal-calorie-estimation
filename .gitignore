@@ -25,3 +25,10 @@ data/
 # Generated documents
 docs/*.pdf
 models/
+
+# Web build and local copies (the ONNX model comes from a GitHub release in CI)
+web/node_modules/
+web/_site/
+web/.quarto/
+web/models/
+web/docs/

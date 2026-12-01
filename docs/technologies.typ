@@ -4,7 +4,7 @@
 
 = Introduction <sec:intro>
 
-This document explains, one by one, the technologies that the project *actually uses so far*, and how each one fits in. It is meant to be read by someone who knows Python and basic machine learning but has not necessarily met these particular tools. Technologies that are planned but not yet used (the web demo) are left out; they will be added when they enter the code.
+This document explains, one by one, the technologies that the project *actually uses so far*, and how each one fits in. It is meant to be read by someone who knows Python and basic machine learning but has not necessarily met these particular tools.
 
 The reasons for each choice are recorded in the companion document, _Decision log_. Here the focus is on *how things work*.
 
@@ -31,6 +31,7 @@ The project turns a photo of a dish into a calorie estimate with an interval tha
     [Uncertainty], [Split conformal prediction, normalized conformal, CQR], [@sec:conformal],
     [Training], [Fine-tuning: AdamW, layer-wise decay, mixed precision], [@sec:finetune],
     [Deployment], [ONNX, ONNX Runtime, int8 quantization, JavaScript and Node.js], [@sec:onnx],
+    [Web page], [Quarto, Observable JS and Plot, ONNX Runtime Web, GitHub Actions and Pages, Playwright], [@sec:web],
     [Analysis], [marimo, Polars, Altair / Vega-Lite], [@sec:analysis],
     [Documentation], [Typst], [@sec:typst],
   ),
@@ -433,7 +434,38 @@ The demo does in JavaScript (`web/lib/`) what Python does in the analysis, and m
 
 *Interval.* `calibration.json` contains the sorted calibration scores and the difficulty model as one linear map, $log hat(sigma) = w dot e + b$. For a given $alpha$, the conformal quantile is the $ceil((n + 1)(1 - alpha))$-th smallest score, read directly from the sorted array, and the interval is $exp(hat(y) plus.minus hat(q) hat(sigma)) - 1$ with $hat(y)$ the model's prediction of $log(1 + "kcal")$.
 
-*Testing across languages.* pytest runs the JavaScript through Node.js with a small command-line bridge (`web/tests/harness.mjs`). The tests require the preprocessing to equal torchvision's bit for bit on synthetic images of several sizes, and the intervals to equal those of `conformal.py`. A final check runs the whole browser path on the real test photos.
+*Testing across languages.* pytest runs the JavaScript through Node.js with a small command-line bridge (`web/tests/harness.mjs`). The tests require the preprocessing to equal torchvision's bit for bit on synthetic images of several sizes, and the intervals to equal those of `conformal.py`.
+
+*The runtime is part of the model.* ONNX Runtime's WebAssembly build, which runs in the browser, does not compute int8 matrix products exactly like the native build used from Python. So the calibration predictions are made by the browser's own runtime, run in Node.js on the same `.wasm` file, and the page loads exactly that version of `onnxruntime-web`.
+
+= The web page <sec:web>
+
+The demo is a static web page: there is no server doing any computation, only files. It is built from `web/index.qmd`.
+
+== Quarto and Observable JS
+
+*Quarto* turns a Markdown document with code cells into a web page, and handles the layout, the table of contents and the mathematics. Its code cells here are *Observable JS* (OJS): JavaScript cells that behave like spreadsheet cells. Each cell declares a value from other values, and when one changes (a new photo, another coverage level) every cell that depends on it runs again, in the right order. The demo is a chain of such cells: photo → pixels → model output → interval → result card. Cells can also be *generators*, which produce a sequence of values; the model download is one, yielding its progress until the session is ready.
+
+*Observable Plot* draws the charts. A chart is described as a list of *marks* (bars, dots, rules) mapped to the data, in the spirit of the grammar of graphics behind Altair.
+
+== ONNX Runtime Web and WebAssembly
+
+*WebAssembly* is a compact binary format that browsers run at close to native speed. ONNX Runtime is written in C++; compiled to WebAssembly, it becomes *ONNX Runtime Web*, which runs the exported model inside the page. It runs on one thread: using several needs special HTTP headers that GitHub Pages cannot send, and one image takes a fraction of a second anyway.
+
+The page loads the runtime from a public CDN at a fixed version, and the #num(m.quantization.models.int8.mb, d: 0) MB model from the site itself. The browser decodes the photo, and the page reads its pixels from a canvas without colour conversion before handing them to `preprocess.js`.
+
+== GitHub Actions and Pages
+
+*GitHub Actions* runs workflows on GitHub's machines when something happens in the repository. Two are defined in `.github/workflows/`:
+
+- `tests`: on every push, install the project with `uv`, install `onnxruntime-web` with npm, and run ruff and pytest.
+- `pages`: on every push that changes the page or the documents, download the model from the `model-v1` release, compile these two documents with Typst, render the page with Quarto and publish the result.
+
+*GitHub Pages* serves the published files as a website.
+
+== Playwright
+
+*Playwright* drives a real browser from a script. `scripts/check_web.py` serves the built page locally, opens it in a headless Chromium, waits for the model, clicks each example photo and compares the page's prediction with the calibrated one. It catches what unit tests cannot: a failed download, a broken cell, or a runtime that behaves differently in the browser.
 
 = Analysis tools <sec:analysis>
 

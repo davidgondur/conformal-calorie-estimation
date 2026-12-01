@@ -1,0 +1,21 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # onnxruntime-web, for the browser-runtime test.
+      - run: npm ci --prefix web
+      - run: uv sync
+      - run: uv run ruff check src tests scripts docs/make_figures.py
+      # Synthetic fixtures only: no dataset or trained model is needed.
+      - run: uv run pytest -q

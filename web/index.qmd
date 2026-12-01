@@ -1,0 +1,415 @@
+---
+title: "¿Cuántas calorías tiene este plato?"
+subtitle: "Estimación de calorías a partir de una foto, con un intervalo que cumple lo que promete"
+description: "Un Vision Transformer ajustado sobre Nutrition5k y predicción conformal, ejecutados en el navegador."
+---
+
+```{ojs}
+//| output: false
+ORT_VERSION = "1.31.1" // keep equal to web/package.json (checked by tests/test_web.py)
+ORT_CDN = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ORT_VERSION}/dist/`
+
+import { preprocess } from "./lib/preprocess.js"
+import { interval, intervalFromSigma, conformalQuantile } from "./lib/conformal.js"
+
+calibration = FileAttachment("assets/calibration.json").json()
+examples = FileAttachment("assets/examples.json").json()
+testPredictions = FileAttachment("assets/test_predictions.json").json()
+results = FileAttachment("assets/results.json").json()
+
+LEVELS = [0.5, 0.8, 0.9, 0.95]
+VARIANT_NAMES = new Map([
+  ["additive (kcal)", "aditiva"],
+  ["multiplicative (log)", "multiplicativa"],
+  ["normalized (log)", "normalizada"],
+  ["CQR (log)", "CQR"],
+])
+VARIANT_COLORS = ["#1B6FA8", "#D4521F", "#2E8B57", "#8A4FBF"] // multiplicativa, aditiva, normalizada, CQR
+COLOR_SCALE = ({ domain: ["multiplicativa", "aditiva", "normalizada", "CQR"], range: VARIANT_COLORS })
+
+fmt = (x, d = 0) => x.toLocaleString("es-ES", { minimumFractionDigits: d, maximumFractionDigits: d, useGrouping: "always" })
+pct = (x, d = 1) => `${fmt(100 * x, d)} %`
+kcal = (x) => `${fmt(x)} kcal`
+```
+
+```{ojs}
+//| output: false
+ort = {
+  const ort = await import(`${ORT_CDN}ort.wasm.min.mjs`);
+  ort.env.wasm.wasmPaths = ORT_CDN;
+  ort.env.wasm.numThreads = 1; // GitHub Pages cannot enable the headers that threads need
+  return ort;
+}
+
+// Download the model with progress, then open the session.
+modelState = (async function* () {
+  const response = await fetch(`models/${calibration.model.file}`);
+  if (!response.ok) throw new Error(`No se pudo descargar el modelo (${response.status}).`);
+  const total = Number(response.headers.get("content-length")) || 22e6;
+  const reader = response.body.getReader();
+  const chunks = [];
+  let loaded = 0;
+  yield { loaded, total };
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    loaded += value.length;
+    yield { loaded, total };
+  }
+  const bytes = new Uint8Array(loaded);
+  chunks.reduce((k, c) => (bytes.set(c, k), k + c.length), 0);
+  yield { loaded, total, preparing: true };
+  const session = await ort.InferenceSession.create(bytes, { executionProviders: ["wasm"] });
+  yield { loaded, total, session };
+})()
+
+session = modelState.session ?? new Promise(() => {})
+```
+
+::: {.callout-tip appearance="simple"}
+Elige una foto o sube una tuya. El modelo se ejecuta **en tu navegador**: la foto no sale de tu dispositivo.
+:::
+
+## La demo {#demo}
+
+```{ojs}
+modelStatus = modelState.session
+  ? html`<span class="demo-muted">Modelo cargado (${fmt(modelState.total / 2 ** 20)} MB, int8).</span>`
+  : modelState.preparing
+    ? html`<span class="demo-muted">Preparando el modelo…</span>`
+    : html`<div class="demo-muted">Descargando el modelo: ${fmt(modelState.loaded / 2 ** 20, 1)} de ${fmt(modelState.total / 2 ** 20)} MB</div>
+      <progress class="demo-progress" value=${modelState.loaded} max=${modelState.total}></progress>`
+```
+
+```{ojs}
+//| output: false
+mutable source = ({ kind: "example", index: 0 })
+```
+
+```{ojs}
+picker = {
+  const grid = html`<div class="demo-grid" role="list"></div>`;
+  examples.forEach((e, i) => {
+    const b = html`<button type="button" role="listitem" title="Ejemplo ${i + 1}"
+      class=${source.kind === "example" && source.index === i ? "selected" : ""}>
+      <img src=${e.file} alt="Foto cenital de un plato (ejemplo ${i + 1})" loading="lazy"></button>`;
+    b.onclick = () => { mutable source = { kind: "example", index: i }; };
+    grid.append(b);
+  });
+  return grid;
+}
+```
+
+```{ojs}
+viewof upload = Inputs.file({ label: "O sube una foto", accept: "image/*" })
+```
+
+```{ojs}
+//| output: false
+{
+  if (upload) mutable source = { kind: "upload", file: upload, name: upload.name };
+}
+```
+
+```{ojs}
+viewof level = Inputs.radio(LEVELS, { label: "Nivel de cobertura", value: 0.9, format: (d) => `${fmt(100 * d)} %` })
+```
+
+```{ojs}
+viewof variant = Inputs.radio(
+  new Map([["Normalizado: se adapta a cada plato", "normalized"], ["Multiplicativo: misma anchura relativa para todos", "multiplicative"]]),
+  { label: "Intervalo", value: "normalized" }
+)
+```
+
+```{ojs}
+//| output: false
+// Decode the photo as the tests do in Python: no colour-space conversion, no premultiplied alpha,
+// orientation from EXIF. getImageData returns RGBA bytes.
+photo = {
+  const blob = source.kind === "example" ? await (await fetch(examples[source.index].file)).blob() : await source.file.blob();
+  const bitmap = await createImageBitmap(blob, { imageOrientation: "from-image", premultiplyAlpha: "none", colorSpaceConversion: "none" });
+  const canvas = document.createElement("canvas");
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  const ctx = canvas.getContext("2d", { colorSpace: "srgb", willReadFrequently: true });
+  ctx.drawImage(bitmap, 0, 0);
+  const { data } = ctx.getImageData(0, 0, bitmap.width, bitmap.height);
+  return { pixels: data, h: bitmap.height, w: bitmap.width, url: URL.createObjectURL(blob) };
+}
+
+prediction = {
+  const x = preprocess(photo.pixels, photo.h, photo.w, { size: calibration.model.size });
+  const n = calibration.model.size;
+  const t0 = performance.now();
+  const out = await session.run({ image: new ort.Tensor("float32", x, [1, 3, n, n]) });
+  const value = { predLog: out.pred_log.data[0], emb: Array.from(out.emb.data), ms: performance.now() - t0, source };
+  globalThis.__lastPrediction = { predLog: value.predLog, source }; // read by scripts/check_web.py
+  return value;
+}
+
+result = interval(prediction.predLog, prediction.emb, 1 - level, calibration, variant)
+example = prediction.source.kind === "example" ? examples[prediction.source.index] : null
+```
+
+```{ojs}
+resultCard = {
+  const hit = example && example.kcal >= result.lower && example.kcal <= result.upper;
+  const truth = example
+    ? html`<p>Valor real medido: <strong>${kcal(example.kcal)}</strong>
+        ${hit ? html`<span class="demo-hit">✓ dentro del intervalo</span>` : html`<span class="demo-miss">✗ fuera del intervalo</span>`}</p>
+        <details><summary class="demo-muted">Ingredientes (${example.ingredients.length}, ${fmt(example.mass)} g en total)</summary>
+        <ul>${example.ingredients.map((g) => html`<li>${g.name}: ${fmt(g.grams)} g, ${kcal(g.kcal)}</li>`)}</ul></details>`
+    : html`<p class="demo-warning">Con una foto propia no hay valor real con el que comparar. Además, la garantía
+        del intervalo solo vale para fotos parecidas a las del conjunto de datos: platos fotografiados desde arriba
+        en las cafeterías de Google donde se tomó Nutrition5k.</p>`;
+  return html`<div class="demo-result">
+    <img src=${photo.url} alt="Foto analizada">
+    <div>
+      <div class="demo-muted">Estimación</div>
+      <div class="demo-number">${kcal(result.pred)}</div>
+      <div class="demo-interval">entre ${kcal(result.lower)} y ${kcal(result.upper)}</div>
+      <div class="demo-muted">intervalo ${variant === "normalized" ? "normalizado" : "multiplicativo"} al ${pct(level, 0)} ·
+        inferencia en ${fmt(prediction.ms)} ms</div>
+      ${intervalPlot}
+      ${truth}
+    </div>
+  </div>`;
+}
+
+intervalPlot = Plot.plot({
+  width: 300,
+  height: 60,
+  marginLeft: 10,
+  marginRight: 20,
+  x: { label: "kcal", grid: true, domain: [0, Math.max(result.upper, example?.kcal ?? 0) * 1.1] },
+  y: { axis: null },
+  marks: [
+    Plot.ruleY([0], { x1: result.lower, x2: result.upper, stroke: "#164863", strokeWidth: 8, strokeOpacity: 0.35 }),
+    Plot.dot([result.pred], { x: (d) => d, y: 0, r: 6, fill: "#164863" }),
+    example ? Plot.tickX([example.kcal], { x: (d) => d, stroke: "#F7693B", strokeWidth: 3 }) : null,
+  ],
+})
+```
+
+```{ojs}
+md`<span class="demo-muted">El punto es la estimación, la barra el intervalo${example ? " y la marca naranja el valor real" : ""}.
+Las fotos de ejemplo son platos de la partición de test, que el modelo nunca vio.</span>`
+```
+
+## ¿Por qué un intervalo? {#por-que}
+
+Un modelo que dice «${kcal(result.pred)}» sin más está ocultando algo: no sabe si acierta. Con este conjunto de datos, el modelo final se equivoca de media en unas ${fmt(results.finetune.point.dinov2.test.mean)} kcal por plato, pero ese error medio esconde platos que clava y platos en los que falla por cientos de calorías. Una cifra sola no dice cuál es cuál.
+
+**Cuantificar la incertidumbre** es acompañar cada predicción de una medida de cuánto fiarse de ella. La forma más útil es un **intervalo**: un rango de valores con una promesa asociada, por ejemplo «el valor real está aquí el 90 % de las veces». Para que el intervalo sirva, esa promesa tiene que cumplirse de verdad, y no solo en teoría. Y tiene que ser lo más estrecho posible: un intervalo «entre 0 y 5.000 kcal» acierta siempre y no sirve de nada.
+
+Las redes neuronales no dan intervalos fiables por sí solas. Las probabilidades o varianzas que producen suelen estar mal calibradas, y los métodos bayesianos que lo intentan son caros y dependen de supuestos difíciles de comprobar. Este proyecto usa otra vía: la **predicción conformal**.
+
+## Predicción conformal {#conformal}
+
+La predicción conformal convierte **cualquier** modelo en uno que da intervalos con una garantía de cobertura, sin suponer nada sobre el modelo ni sobre la distribución de los datos. La versión usada aquí, *split conformal*, funciona así:
+
+1. Se aparta un conjunto de **calibración** que el modelo no ha visto (aquí, ${fmt(results.n.calib)} platos).
+2. Para cada plato de calibración se mide cuánto se equivoca el modelo: su **puntuación** $s_i$. En el caso más simple, $s_i = |\log(1 + y_i) - \log(1 + \hat y_i)|$, el error en escala logarítmica.
+3. Se toma el umbral $\hat q$: la puntuación que ocupa la posición $\lceil (n + 1)(1 - \alpha) \rceil$ en la lista ordenada. Para una cobertura del 90 %, $\alpha = 0{,}1$, $\hat q$ es aproximadamente el percentil 90 de los errores.
+4. Para un plato nuevo, el intervalo son todos los valores cuya puntuación no supera $\hat q$.
+
+**La garantía.** Si los platos de calibración y el plato nuevo son **intercambiables** (vienen de la misma población, sin un orden especial), el valor real cae dentro del intervalo con probabilidad de al menos $1 - \alpha$. El argumento es casi un juego de cartas: la puntuación del plato nuevo es una más entre $n + 1$ puntuaciones intercambiables, así que su posición en la lista ordenada es uniforme. La probabilidad de que quede por encima de la posición elegida es como mucho $\alpha$.
+
+::: {.callout-note collapse="true"}
+## Lo que la garantía *no* dice
+
+- Es una garantía **media sobre platos**, no plato a plato. Algunos tipos de plato pueden quedar peor cubiertos que otros.
+- Depende de la **intercambiabilidad**. Una foto de tu cocina no es intercambiable con las de una cafetería de Google: para ella, el 90 % no está garantizado.
+- La cobertura de una partición de test concreta fluctúa alrededor del objetivo. Con ${fmt(results.n.test)} platos, la desviación típica teórica entre repartos es de unos ${fmt(100 * results.resampling.theory_sd, 1)} puntos.
+:::
+
+### De dónde sale el intervalo
+
+El histograma muestra las puntuaciones de los ${fmt(results.n.calib)} platos de calibración del intervalo normalizado. La línea marca el umbral $\hat q$ del nivel elegido en la demo (${pct(level, 0)}): el intervalo de un plato es su estimación más y menos $\hat q$ veces su dificultad estimada.
+
+```{ojs}
+scoreQ = conformalQuantile(calibration.scores.normalized, 1 - level)
+
+Plot.plot({
+  height: 220,
+  marginLeft: 50,
+  x: { label: "puntuación de calibración (error relativo / dificultad)", grid: true },
+  y: { label: "platos", grid: true },
+  marks: [
+    Plot.rectY(calibration.scores.normalized, Plot.binX({ y: "count" }, { x: (d) => d, fill: "#9AA3AE", thresholds: 40 })),
+    Plot.ruleX([scoreQ], { stroke: "#F7693B", strokeWidth: 2 }),
+    Plot.text([scoreQ], { x: (d) => d, frameAnchor: "top", dx: 6, textAnchor: "start", text: () => `q̂ al ${pct(level, 0)} = ${fmt(scoreQ, 2)}`, fill: "#B3461B" }),
+    Plot.ruleY([0]),
+  ],
+})
+```
+
+```{ojs}
+sigmaRank = testPredictions.sigma.filter((s) => s <= result.sigma).length / testPredictions.sigma.length
+md`La **dificultad estimada** del plato de la demo es ${fmt(result.sigma, 3)}: más alta que la del ${pct(sigmaRank, 0)} de los platos de test. ${sigmaRank > 0.66 ? "El modelo lo considera difícil, así que su intervalo es relativamente ancho." : sigmaRank < 0.33 ? "El modelo lo considera fácil, así que su intervalo es relativamente estrecho." : "Es un plato de dificultad intermedia."}`
+```
+
+### La garantía, en directo
+
+Estas son las predicciones del modelo publicado, ejecutado exactamente como en tu navegador, para los ${fmt(results.n.test)} platos de test. Para cada nivel se calcula qué fracción de platos queda dentro de su intervalo:
+
+```{ojs}
+liveCoverage = LEVELS.flatMap((lv) => ["normalized", "multiplicative"].map((v) => {
+  const ints = testPredictions.pred_log.map((p, i) => intervalFromSigma(p, testPredictions.sigma[i], 1 - lv, calibration, v));
+  const covered = ints.filter((r, i) => testPredictions.kcal[i] >= r.lower && testPredictions.kcal[i] <= r.upper).length;
+  const widths = ints.map((r) => r.upper - r.lower).sort((a, b) => a - b);
+  return { nivel: lv, variante: v === "normalized" ? "normalizada" : "multiplicativa", cobertura: covered / ints.length, ancho: widths[Math.floor(widths.length / 2)] };
+}))
+
+html`<table class="table table-sm" style="max-width: 560px">
+  <thead><tr><th>Nivel prometido</th><th>Intervalo</th><th style="text-align:right">Cobertura en test</th><th style="text-align:right">Ancho mediano</th></tr></thead>
+  <tbody>${liveCoverage.map((r) => html`<tr style=${r.nivel === level ? "font-weight:600" : ""}>
+    <td>${pct(r.nivel, 0)}</td><td>${r.variante}</td>
+    <td style="text-align:right">${pct(r.cobertura)}</td><td style="text-align:right">${kcal(r.ancho)}</td></tr>`)}</tbody>
+</table>`
+```
+
+La cobertura de una sola partición de test fluctúa alrededor de lo prometido, a veces un poco por encima y a veces un poco por debajo. Repetido sobre ${fmt(results.resampling.n_reps)} repartos aleatorios de calibración y test, la cobertura media del intervalo normalizado del modelo ajustado es ${pct(results.finetune.resampled_export["normalized (log)"].mean)} para un objetivo del ${pct(1 - results.alpha, 0)}.
+
+## Los métodos {#metodos}
+
+La garantía vale para cualquier puntuación; lo que cambia de una a otra es **la forma** del intervalo. Se compararon cuatro, todas calibradas con los mismos platos:
+
+- **Aditiva:** $\hat y \pm \hat q$ en kcal. El mismo margen para una manzana que para un plato combinado: demasiado ancho para los platos pequeños y demasiado estrecho para los grandes.
+- **Multiplicativa:** el margen se aplica a $\log(1 + \text{kcal})$, así que es proporcional al tamaño del plato: al 90 %, el intervalo va de la estimación dividida por ${fmt(Math.exp(conformalQuantile(calibration.scores.multiplicative, results.alpha)), 2)} a la estimación multiplicada por ese mismo factor.
+- **Normalizada:** la puntuación se divide por una **dificultad** $\hat\sigma(x)$ que un segundo modelo estima para cada foto. El intervalo es $\exp(\log(1 + \hat y) \pm \hat q\,\hat\sigma(x)) - 1$: ancho cuando el plato parece difícil y estrecho cuando parece fácil.
+- **CQR** (*conformalized quantile regression*): dos modelos predicen directamente los cuantiles 5 % y 95 %, y la calibración los desplaza lo justo para recuperar la garantía.
+
+Para compararlas se usa el *interval score*, que suma la anchura del intervalo y una penalización por cada fallo proporcional a lo lejos que quedó el valor real. Menor es mejor.
+
+```{ojs}
+variantRows = [...VARIANT_NAMES].flatMap(([key, name]) => [
+  { variante: name, modelo: "DINOv2 congelado", score: results.finetune.variants_frozen[key].interval_score, ancho: results.finetune.variants_frozen[key].width_median },
+  { variante: name, modelo: "DINOv2 ajustado", score: results.finetune.variants_finetuned[key].interval_score.mean, ancho: results.finetune.variants_finetuned[key].width_median.mean },
+])
+
+Plot.plot({
+  height: 240,
+  marginLeft: 50,
+  fx: { label: null, domain: ["aditiva", "multiplicativa", "normalizada", "CQR"] },
+  x: { axis: null, domain: ["DINOv2 congelado", "DINOv2 ajustado"] },
+  y: { label: "interval score (menor es mejor)", grid: true },
+  color: { domain: ["DINOv2 congelado", "DINOv2 ajustado"], range: ["#A8B0BC", "#1B6FA8"], legend: true },
+  marks: [
+    Plot.barY(variantRows, { fx: "variante", x: "modelo", y: "score", fill: "modelo", tip: true }),
+    Plot.ruleY([0]),
+  ],
+})
+```
+
+La **normalizada** es la mejor en los dos modelos, y es la que usa la demo: con el modelo ajustado, su ancho mediano es de ${kcal(results.finetune.variants_finetuned["normalized (log)"].width_median.mean)}, frente a ${kcal(results.finetune.variants_finetuned["multiplicative (log)"].width_median.mean)} de la multiplicativa, con la misma cobertura. Con el modelo congelado, CQR era la que mejor repartía la cobertura entre platos pequeños y grandes, pero sus modelos de cuantiles dependen de α y no permitirían cambiar de nivel en el navegador sin reentrenarlos.
+
+::: {.callout-note collapse="true"}
+## Cómo se entrena el modelo de dificultad sin hacer trampa
+
+El modelo de dificultad aprende a predecir el error del modelo principal a partir del embedding de la foto. Si se entrenara con los errores del modelo sobre sus propios datos de entrenamiento, aprendería errores demasiado pequeños, porque esos platos ya los ha visto. Por eso se usan errores **honestos**: el entrenamiento se divide en 5 partes (sin separar nunca los pasos de un mismo plato) y cada parte se predice con un modelo entrenado en las otras cuatro. La calibración no interviene en nada de esto, así que la garantía se mantiene.
+:::
+
+## Modelos fundacionales {#fundacionales}
+
+Entrenar desde cero una red que entienda fotos de comida con ${fmt(results.n.train)} imágenes es imposible. La alternativa es partir de un **modelo fundacional**: una red grande preentrenada con muchísimos datos, cuyas representaciones sirven para muchas tareas distintas.
+
+El modelo base es **DINOv2** (Meta AI), un *Vision Transformer* (ViT). Un ViT parte la imagen en parches de 14 × 14 píxeles, convierte cada parche en un vector y deja que una pila de capas de *atención* combine la información de todos los parches entre sí. Al final resume la imagen en un **embedding**: un vector de 384 números que describe su contenido.
+
+DINOv2 aprendió **sin etiquetas** (aprendizaje auto-supervisado) a partir de 142 millones de imágenes. La tarea consistía en que una red «alumna» que ve recortes parciales de una imagen produjera el mismo embedding que una red «maestra» que ve la imagen completa. Para lograrlo, la red tiene que reconocer qué hay en la imagen, sin que nadie se lo haya dicho nunca. Por eso sus embeddings ya distinguen texturas, ingredientes y cantidades sin haber visto nunca una caloría.
+
+Hay dos formas de usarlo:
+
+- **Congelado:** se calcula el embedding de cada foto una vez y una regresión lineal predice las calorías. Es rápido y sirve de punto de partida: un error medio de ${kcal(results.frozen.mae.test)} en test.
+- **Ajustado** (*fine-tuning*): se sigue entrenando la red entera para esta tarea. El error baja a ${kcal(results.finetune.point.dinov2.test.mean)} (media de 3 entrenamientos con semillas distintas). Con la misma receta, DINOv3, su sucesor, se queda en ${kcal(results.finetune.point.dinov3.test.mean)}.
+
+Un modelo más preciso no solo acierta más: como el intervalo se construye a partir de sus errores, también da **intervalos más estrechos con la misma garantía**.
+
+## Cómo se entrena {#entrenamiento}
+
+El ajuste fino usa ${fmt(results.n.train)} platos para entrenar y ${fmt(results.n.val)} de **validación** para elegir. Los de calibración y test no intervienen en ninguna decisión: si lo hicieran, la garantía dejaría de valer.
+
+- **Objetivo:** el modelo predice $\log(1 + \text{kcal})$ y minimiza el error absoluto. En escala logarítmica, equivocarse en 50 kcal con un plato de 100 cuenta más que con uno de 800, y el error absoluto se deja arrastrar menos por las etiquetas erróneas que tiene el conjunto de datos.
+- **Optimización:** AdamW con calentamiento y decaimiento coseno, durante 40 épocas. Cada capa aprende a un ritmo distinto: las primeras, que capturan rasgos genéricos (bordes, texturas), cambian 25 veces menos que las últimas.
+- **Aumento de datos:** giros de 90°, volteos y pequeños cambios de color, porque una foto cenital no tiene «arriba». No se hacen recortes con zoom: cambiarían la cantidad aparente de comida, que es justo lo que hay que medir.
+- **Selección:** se probaron 12 recetas (tasa de aprendizaje, cuántas capas ajustar, predecir también masa y macronutrientes). Se quedó la que daba menos error en validación.
+
+```{ojs}
+searchRows = results.finetune.search.map((r) => ({
+  receta: `lr ${r.lr.toExponential(0)} · ${r.all_blocks ? "todas las capas" : "últimas 4"} · ${r.multitask ? "multitarea" : "solo kcal"}`,
+  mae: r.val_mae,
+  elegida: r.name === results.finetune.best_recipe,
+}))
+
+Plot.plot({
+  height: 300,
+  marginLeft: 210,
+  marginRight: 40,
+  x: { label: "error medio en validación (kcal)", grid: true },
+  y: { label: null, domain: searchRows.map((d) => d.receta) },
+  marks: [
+    Plot.barX(searchRows, { y: "receta", x: "mae", fill: (d) => (d.elegida ? "#1B6FA8" : "#C9CED6") }),
+    Plot.text(searchRows, { y: "receta", x: "mae", text: (d) => fmt(d.mae, 1), dx: 18 }),
+    Plot.ruleX([0]),
+  ],
+})
+```
+
+::: {.callout-note collapse="true"}
+## Una trampa del conjunto de datos
+
+En Nutrition5k, muchos platos se montaron ingrediente a ingrediente y cada paso se fotografió como un plato distinto. Si se reparten al azar, el mismo plato acaba con un paso en entrenamiento y otro en test, y el modelo parece mejor de lo que es. Todas las particiones del proyecto mantienen juntos los pasos de un mismo montaje.
+:::
+
+## Del modelo al navegador {#navegador}
+
+Para ejecutarse aquí, sin servidor, el modelo se exporta a **ONNX**, un formato estándar que describe la red como un grafo de operaciones. **ONNX Runtime Web** lo ejecuta con WebAssembly.
+
+Además se **cuantiza a int8**: los pesos pasan de números de 32 bits a enteros de 8 bits. El archivo baja de ${fmt(results.quantization.models.fp32.mb)} a ${fmt(results.quantization.models.int8.mb)} MB y, en un procesador, la inferencia es ${fmt(results.quantization.models.fp32.latency_ms / results.quantization.models.int8.latency_ms, 1)} veces más rápida. El error medio apenas cambia, pero cada predicción se mueve un poco: un ${pct(results.quantization.change.median)} de mediana.
+
+Para la predicción conformal, el modelo cuantizado es **otro modelo**. La garantía exige que calibración y uso pasen por el mismo modelo, así que se recalibra con sus propias predicciones:
+
+```{ojs}
+quantRows = ["fp32", "int8 recalibrated", "int8, fp32 calibration"].flatMap((s) => [...VARIANT_NAMES].map(([key, name]) => ({
+  escenario: { fp32: "fp32", "int8 recalibrated": "int8 recalibrado", "int8, fp32 calibration": "int8 con la calibración de fp32" }[s],
+  variante: name,
+  cobertura: results.quantization.resampled[s][key].mean,
+})))
+
+Plot.plot({
+  height: 230,
+  marginLeft: 50,
+  fx: { label: null, domain: ["fp32", "int8 recalibrado", "int8 con la calibración de fp32"] },
+  x: { axis: null, domain: COLOR_SCALE.domain },
+  y: { label: `cobertura media en ${fmt(results.resampling.n_reps)} repartos`, domain: [d3.min(quantRows, (d) => d.cobertura) - 0.005, 1 - results.alpha + 0.005], tickFormat: (d) => pct(d, 1), grid: true },
+  color: { ...COLOR_SCALE, legend: true },
+  marks: [
+    Plot.ruleY([1 - results.alpha], { stroke: "#5B6270", strokeDasharray: "4,4" }),
+    Plot.dot(quantRows, { fx: "escenario", x: "variante", y: "cobertura", fill: "variante", r: 6, tip: true }),
+  ],
+})
+```
+
+Recalibrado, el modelo int8 cumple la garantía igual que el original, con intervalos solo un poco más anchos. Si se reutilizara la calibración del modelo de 32 bits, las variantes logarítmicas cubrirían menos de lo prometido.
+
+El mismo principio obliga a cuidar dos detalles más:
+
+- **La foto tiene que llegar al modelo exactamente igual que en el entrenamiento.** El navegador no redimensiona las imágenes como PyTorch, así que el redimensionado está reimplementado en JavaScript, bit a bit. De los ${fmt(results.browser_check.n)} platos de test, el preprocesado del navegador coincide bit a bit con el de Python en ${fmt(results.browser_check.preprocessing_identical)}.
+- **El motor importa.** Las operaciones enteras de ONNX Runtime en WebAssembly no dan exactamente lo mismo que en un procesador x86: la predicción int8 cambia hasta ${fmt(results.browser_check.int8_runtime_max_diff, 2)} en escala logarítmica. Por eso las puntuaciones de calibración que usa esta página se calcularon con el mismo motor WebAssembly que estás usando ahora.
+
+## Limitaciones y créditos {#creditos}
+
+**Limitaciones.**
+
+- La garantía solo vale para fotos **intercambiables con las de calibración**: platos de las cafeterías de Google, fotografiados desde arriba con la misma cámara. Con otras fotos, el intervalo es orientativo.
+- Es una garantía **media**: puede haber tipos de plato peor cubiertos que otros.
+- Una foto no muestra lo que hay debajo ni el aceite absorbido. Ningún modelo puede ver eso; el intervalo, al menos, lo refleja.
+
+**Créditos.**
+
+- **Datos:** Nutrition5k (Thames *et al.*, CVPR 2021), Google Research, licencia [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Las fotos de ejemplo son platos de su partición de test.
+- **Modelo base:** [DINOv2](https://github.com/facebookresearch/dinov2) (Oquab *et al.*, 2024), Meta AI, licencia Apache 2.0, a través de [timm](https://github.com/huggingface/pytorch-image-models).
+- **Software:** PyTorch, ONNX Runtime Web, Quarto y Observable Plot.
+- **Código y documentación:** [repositorio en GitHub](https://github.com/davidgondur/conformal-calorie-estimation), licencia MIT. Las decisiones del proyecto, con sus pruebas, están en el [registro de decisiones](docs/decisions.pdf) y la explicación de cada técnica en la [guía de tecnologías](docs/technologies.pdf), ambos en inglés.

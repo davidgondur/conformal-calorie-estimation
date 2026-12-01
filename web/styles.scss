@@ -1,0 +1,47 @@
+/*-- scss:defaults --*/
+$primary: #164863;
+$link-color: #2A6A8C;
+$font-family-sans-serif: "Source Sans 3", "Source Sans Pro", system-ui, -apple-system, "Segoe UI", sans-serif;
+$body-color: #111111;
+$callout-color-note: #2A6A8C;
+
+/*-- scss:rules --*/
+.demo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 6px;
+  margin: 0.5rem 0 1rem;
+}
+.demo-grid button {
+  padding: 0;
+  border: 3px solid transparent;
+  border-radius: 6px;
+  background: none;
+  cursor: pointer;
+  line-height: 0;
+}
+.demo-grid button.selected { border-color: #F7693B; }
+.demo-grid img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 3px; }
+
+.demo-result {
+  display: grid;
+  grid-template-columns: minmax(200px, 320px) 1fr;
+  gap: 1.25rem;
+  align-items: start;
+}
+@media (max-width: 640px) { .demo-result { grid-template-columns: 1fr; } }
+.demo-result img { width: 100%; border-radius: 6px; }
+
+.demo-number { font-size: 2.2rem; font-weight: 600; line-height: 1.1; color: #164863; }
+.demo-interval { font-size: 1.25rem; font-weight: 500; margin-top: 0.2rem; }
+.demo-muted { color: #5B6270; font-size: 0.92rem; }
+.demo-hit { color: #2E7D4F; font-weight: 600; }
+.demo-miss { color: #B3261E; font-weight: 600; }
+.demo-progress { width: 100%; max-width: 420px; }
+.demo-warning {
+  border-left: 4px solid #F7693B;
+  background: #FFF6F1;
+  padding: 0.5rem 0.75rem;
+  border-radius: 3px;
+  font-size: 0.92rem;
+}
