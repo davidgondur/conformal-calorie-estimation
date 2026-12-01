@@ -63,6 +63,9 @@ def _(mo):
     La pregunta del proyecto: **¿la cuantización rompe la cobertura o solo ensancha los
     intervalos?** Los dos modelos y sus predicciones de todas las particiones se generan con
     `uv run n5k-export`; este notebook solo los lee.
+
+    Las predicciones se hacen **foto a foto**, como en el navegador: con cuantización
+    dinámica, la salida int8 de una foto cambia según las demás fotos de su lote.
     """)
 
 

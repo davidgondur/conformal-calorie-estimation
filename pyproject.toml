@@ -22,6 +22,7 @@ dependencies = [
 n5k-download = "conformal_calorie_estimation.download:main"
 n5k-finetune = "conformal_calorie_estimation.finetune:main"
 n5k-export = "conformal_calorie_estimation.export:main"
+n5k-demo-assets = "conformal_calorie_estimation.demo:main"
 
 [build-system]
 requires = ["uv_build>=0.13.8,<0.14.0"]

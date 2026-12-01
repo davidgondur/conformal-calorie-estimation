@@ -54,6 +54,8 @@ All numbers come from `docs/figures/metrics.json`, which `uv run python docs/mak
     [D23], [ONNX graph with normalization inside and two outputs], [@sec:export],
     [D24], [Dynamic int8 quantization of the matrix multiplications], [@sec:export],
     [D25], [Calibrate the model that is deployed: int8, on its own outputs], [@sec:export],
+    [D26], [Reimplement the training preprocessing in JavaScript, bit for bit], [@sec:demo],
+    [D27], [Ship the calibration scores, not a table of intervals], [@sec:demo],
   ),
   caption: [Summary of decisions.],
 )
@@ -455,6 +457,7 @@ The model chosen in D22 is exported to ONNX for the browser, in full precision (
   alternatives: [Publishing fp32; publishing int8 with the calibration computed on fp32 (or on the PyTorch predictions).],
   why: [
     - The guarantee assumes that `calib` and new dishes pass through the same fixed model. Quantization changes the model, so a calibration done without it measures residuals that lack the quantization noise. They are slightly too small, and so are the intervals.
+    - "The same model" includes how it is run. Dynamic quantization computes the activation scales over the whole batch, so the int8 prediction for a photo changes with the other photos in its batch (by up to #num(qz.batch_effect_max, d: 2) in $log(1 + "kcal")$ for test photos in a batch of 32). The browser predicts one photo at a time, so every saved prediction, including those of `calib`, is made one photo at a time too. fp32 does not depend on the batch.
     - Recalibrating costs one pass over #m.n.calib images and restores the guarantee. What remains is a small loss of precision: intervals about #pct(qt("int8 recalibrated", NORM).width_median / qt("fp32", NORM).width_median - 1, d: 0) wider than with fp32, in exchange for a model four times smaller and twice as fast to download and run in a browser.
   ],
   evidence: [
@@ -469,6 +472,35 @@ The model chosen in D22 is exported to ONNX for the browser, in full precision (
   image("figures/quantization_coverage.svg", width: 85%),
   caption: [Mean coverage of each variant over #thousands(m.resampling.n_reps) re-splits of `calib` + `test` for the three calibration scenarios, $alpha = #num(m.alpha)$. The dashed line is the target.],
 ) <fig:quantization>
+
+= Browser demo <sec:demo>
+
+#let bc = m.browser_check
+
+The demo runs the int8 model in the browser with `onnxruntime-web` and computes the interval there, so a slider on $alpha$ can update it instantly. Two pieces of Python therefore have to be rewritten in JavaScript: the image preprocessing and the conformal interval (`web/lib/`). `uv run n5k-demo-assets` writes the data they need to `web/assets/calibration.json`.
+
+#decision("D26", [Reimplement the training preprocessing in JavaScript, bit for bit],
+  chosen: [Resize the photo in JavaScript with the same algorithm as the Python evaluation transform: shorter side to 224 with PyTorch's antialiased bicubic kernel for 8-bit images (16-bit fixed-point weights, an 8-bit image between the horizontal and the vertical pass), centre crop with Python's rounding of halves to even, and scaling by $1 \/ 255$ rounded to float32. Tests run the JavaScript in Node and require identical output to torchvision.],
+  alternatives: [Resizing with a browser canvas (`drawImage`); putting the resize inside the ONNX graph.],
+  why: [
+    - A canvas uses its own filter, which depends on the browser. The model would see slightly different images from the ones it was trained and calibrated on, and the intervals would no longer be the calibrated ones.
+    - The int8 model makes "slightly" matter. An early version of the JavaScript divided by 255 instead of multiplying by its float32 rounding; the pixels differed by half a unit in the last place, and yet some predictions moved visibly, because a tiny change in the input can flip the rounding of an activation.
+    - ONNX's `Resize` gains antialiasing only at opset 18 and computes in floating point, not in PyTorch's 8-bit fixed point, so a resize inside the graph would not reproduce the training images exactly either.
+  ],
+  evidence: [On all #bc.n test photos, the browser path (decoded photo, JavaScript preprocessing, int8 model, JavaScript interval) gives exactly the predictions of the Python path (largest difference #num(bc.max_abs_pred_log_diff, d: 1)) and the same coverage, #pct(bc.coverage_browser).],
+  consequences: [Uploaded photos are decoded by the browser. JPEG decoders and colour management can differ slightly between browsers; the example photos of the demo are not affected.],
+)
+
+#decision("D27", [Ship the calibration scores, not a table of intervals],
+  chosen: [`calibration.json` holds the sorted calibration scores of the normalized and multiplicative variants (#m.n.calib each), and the difficulty model folded into one linear map of the embedding, $log hat(sigma) = w dot e + b$, with its floor. The browser computes the conformal quantile for whatever $alpha$ the slider shows.],
+  alternatives: [Precomputing the quantile for a grid of $alpha$ values; shipping CQR as well; shipping the standardization and the ridge separately.],
+  why: [
+    - With the scores, any $alpha$ is exact and the file is only #num(bc.calibration_kb, d: 0) KB. The quantile is one sorted-array lookup, cheap enough to run on every slider move.
+    - Normalized conformal is the variant the demo is built around (D22). The multiplicative one costs one more array and lets the demo show what adapting to each dish adds.
+    - CQR needs a pair of quantile models for every $alpha$, which would defeat a free slider.
+    - Folding standardization and ridge into one linear map is exact and leaves one dot product for the browser.
+  ],
+)
 
 = Tooling and documentation <sec:tooling>
 

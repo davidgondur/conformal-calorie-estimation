@@ -11,6 +11,7 @@ Talk to the user, and write the README and notebook prose, in Spanish. Everythin
 - `uv run pytest -q`: tests use synthetic fixtures, no network or real data needed.
 - `uv run n5k-download`: fetches the overhead-RGB subset (~1.4 GB) into `data/nutrition5k/`.
 - `uv run python scripts/finetune_sweep.py all`: the fine-tuning runs (~2 h on one GPU) into `models/`; resumable, skips finished runs. `uv run n5k-export` then writes the fp32 and int8 ONNX models and their predictions to `models/onnx/`. `docs/make_figures.py` and the fine-tuning and quantization notebooks read both.
+- `uv run n5k-demo-assets --check`: writes `web/assets/calibration.json` from the int8 outputs and runs the browser path on the test photos. Rerun it after `n5k-export`; `docs/make_figures.py` repeats the check when Node.js is available.
 - `uv run python docs/make_figures.py`, then `typst compile docs/decisions.typ` and `docs/technologies.typ`: the documents read every number from `docs/figures/metrics.json`. Regenerate it whenever the baseline changes; never type results into a `.typ` by hand.
 - When a decision is taken or reversed, add or update its entry in `docs/decisions.typ`. When a technology enters the code, explain it in `docs/technologies.typ`; that document only covers what the code actually uses.
 
@@ -26,6 +27,12 @@ Python is pinned to 3.13 because torch and onnxruntime have no 3.15 wheels.
 - `test` is never subdivided and is only used for final reporting.
 - Calibrate with the exact model that is deployed. The int8 ONNX model is calibrated on its own predictions of `calib`, not on fp32 or PyTorch ones (decision D25).
 - `clean_train` applies only to the training part, after splitting. `val`, `calib` and `test` keep their wrong labels so calibration still looks like test.
+
+## Browser code (`web/lib/`)
+
+- `preprocess.js` and `conformal.js` must give exactly what Python gives; `tests/test_demo.py` runs them through Node (`web/tests/harness.mjs`). Change both sides together.
+- Do not replace the JavaScript resize with a canvas: the int8 model amplifies even 1-ulp input differences (decision D26).
+- Dynamic int8 output depends on the batch. Anything that calibrates or checks the deployed model predicts one photo at a time.
 
 ## Data gotchas
 

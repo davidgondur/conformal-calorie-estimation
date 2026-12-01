@@ -80,7 +80,13 @@ En desarrollo. Hecho hasta ahora:
   uv run n5k-export   # models/dinov2_s0 → models/onnx/{dinov2_s0_fp32,dinov2_s0_int8}.onnx
   ```
 
-Pendiente: la demo web. Las decisiones y los resultados están en `docs/decisions.typ`.
+- Lo que calcula el navegador (`web/lib/`): el preprocesado de la foto, idéntico bit a bit al de entrenamiento, y el intervalo conformal para cualquier α. Usan los datos de `web/assets/calibration.json`:
+
+  ```bash
+  uv run n5k-demo-assets --check   # escribe calibration.json y prueba el camino del navegador con las fotos de test
+  ```
+
+Pendiente: la página de la demo y su publicación. Las decisiones y los resultados están en `docs/decisions.typ`.
 
 ## Licencia
 

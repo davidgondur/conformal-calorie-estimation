@@ -113,8 +113,14 @@ def onnx_predict(sess: ort.InferenceSession, images: np.ndarray) -> tuple[np.nda
     return pred, emb
 
 
-def predict_parts(model_path: Path, run_dir: Path, batch_size: int = 32, num_workers: int = 8) -> dict[str, np.ndarray]:
-    """Predict every partition of the run with an ONNX model: ``outputs.npz``-style arrays."""
+def predict_parts(model_path: Path, run_dir: Path, num_workers: int = 8) -> dict[str, np.ndarray]:
+    """Predict every partition of the run with an ONNX model: ``outputs.npz``-style arrays.
+
+    One image at a time, as the browser does. With dynamic quantization the
+    activation scales are computed over the whole batch, so the int8 output
+    for a photo depends on which other photos share its batch; calibrating
+    on batched predictions would calibrate a different model.
+    """
     cfg = load_config(run_dir)
     out = finetuned_outputs(run_dir, require_folds=False)
     sess = session(model_path)
@@ -122,7 +128,7 @@ def predict_parts(model_path: Path, run_dir: Path, batch_size: int = 32, num_wor
     for part, ids in out.parts.items():
         ds = Nutrition5kOverhead(cfg.root, ids, targets=("calories",), transform=onnx_transform(cfg.img_size), dishes=out.dishes)
         preds, embs = [], []
-        for x, _ in DataLoader(ds, batch_size=batch_size, num_workers=num_workers):
+        for x, _ in DataLoader(ds, batch_size=1, num_workers=num_workers):
             p, e = onnx_predict(sess, x.numpy())
             preds.append(p)
             embs.append(e)

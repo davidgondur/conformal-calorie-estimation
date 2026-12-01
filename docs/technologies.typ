@@ -30,7 +30,7 @@ The project turns a photo of a dish into a calorie estimate with an interval tha
     [Point prediction], [scikit-learn: standardization, ridge and quantile regression], [@sec:regression],
     [Uncertainty], [Split conformal prediction, normalized conformal, CQR], [@sec:conformal],
     [Training], [Fine-tuning: AdamW, layer-wise decay, mixed precision], [@sec:finetune],
-    [Deployment], [ONNX, ONNX Runtime, int8 quantization], [@sec:onnx],
+    [Deployment], [ONNX, ONNX Runtime, int8 quantization, JavaScript and Node.js], [@sec:onnx],
     [Analysis], [marimo, Polars, Altair / Vega-Lite], [@sec:analysis],
     [Documentation], [Typst], [@sec:typst],
   ),
@@ -422,6 +422,18 @@ Only the matrix multiplications are quantized, and they hold nearly all of a ViT
 To the conformal method, the quantized network is simply *another model*. Its predictions differ from the fp32 ones by #pct(qz.change.median, d: 1) in median, and by more than #pct(qz.change.p95, d: 0) for one dish in twenty. The average error hardly changes, because the differences go both ways, but every residual changes.
 
 The guarantee of split conformal holds for any fixed model, provided that the calibration scores are computed *with that same model*. So the int8 model is calibrated on its own predictions of `calib`, and keeps the guarantee exactly; its intervals are only a little wider, because rounding adds some noise to its errors. Reusing the calibration of the fp32 model would mix two models: the scores would lack the quantization noise, be slightly too small, and give intervals that cover a bit less than promised.
+
+One detail of dynamic quantization matters here: the scale of each activation is computed over the *whole batch* passed to the model. The int8 prediction for a photo therefore depends on which other photos share its batch (by up to #num(qz.batch_effect_max, d: 2) in $log(1 + "kcal")$ in a batch of 32). The browser predicts one photo at a time, so every prediction used for calibration is also made one photo at a time.
+
+== Computing the interval in the browser
+
+The demo does in JavaScript (`web/lib/`) what Python does in the analysis, and must give the same numbers.
+
+*Preprocessing.* The photo has to reach the model exactly as the training photos did. torchvision resizes an 8-bit image with PyTorch's antialiased bicubic kernel: each output pixel is a weighted sum of the input pixels under a cubic filter, stretched by the downscaling factor so that every input pixel contributes. The kernel does it in two passes, first along rows and then along columns, with weights stored as 16-bit integers (*fixed point*) and the intermediate image rounded to 8 bits. The JavaScript reproduces each of those steps, plus two small ones: halves are rounded to the nearest even number when centring the crop, as Python's `round` does, and pixels are multiplied by $1 \/ 255$ rounded to 32 bits rather than divided by 255. A browser canvas cannot be used for the resize, because its filter is different.
+
+*Interval.* `calibration.json` contains the sorted calibration scores and the difficulty model as one linear map, $log hat(sigma) = w dot e + b$. For a given $alpha$, the conformal quantile is the $ceil((n + 1)(1 - alpha))$-th smallest score, read directly from the sorted array, and the interval is $exp(hat(y) plus.minus hat(q) hat(sigma)) - 1$ with $hat(y)$ the model's prediction of $log(1 + "kcal")$.
+
+*Testing across languages.* pytest runs the JavaScript through Node.js with a small command-line bridge (`web/tests/harness.mjs`). The tests require the preprocessing to equal torchvision's bit for bit on synthetic images of several sizes, and the intervals to equal those of `conformal.py`. A final check runs the whole browser path on the real test photos.
 
 = Analysis tools <sec:analysis>
 

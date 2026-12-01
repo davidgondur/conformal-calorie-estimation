@@ -8,6 +8,7 @@ evidence behind the decisions in decisions.typ.
 """
 
 import json
+import shutil
 from itertools import pairwise
 from pathlib import Path
 
@@ -52,10 +53,14 @@ from conformal_calorie_estimation.data import (
     official_splits,
     read_ids,
 )
+from conformal_calorie_estimation.demo import check_browser_pipeline
 from conformal_calorie_estimation.export import (
     latency_ms,
     onnx_outputs,
     onnx_paths,
+    onnx_predict,
+    onnx_transform,
+    session,
     with_calibration_from,
 )
 from conformal_calorie_estimation.features import DEFAULT_MODEL
@@ -309,6 +314,12 @@ def quantization_section(run_dir: Path) -> dict:
     rule = alt.Chart(pl.DataFrame({"y": [target]})).mark_rule(color=INK, strokeDash=[4, 4], strokeWidth=1).encode(y="y:Q")
     save((points + rule).properties(width=440, height=220), "quantization_coverage")
 
+    # Dynamic int8 depends on the batch: the first 32 test photos together and one at a time.
+    tf = onnx_transform(size)
+    x = np.stack([tf(Image.open(image_path(ROOT, i)).convert("RGB")).numpy() for i in int8.parts["test"][:32]])
+    sess = session(paths["int8"])
+    batch_effect = float(np.max(np.abs(onnx_predict(sess, x)[0] - np.concatenate([onnx_predict(sess, x[i:i + 1])[0] for i in range(len(x))]))))
+
     stale = resampled["int8, fp32 calibration"]
     worst = min(stale, key=lambda v: stale[v]["mean"])
     return {
@@ -318,6 +329,7 @@ def quantization_section(run_dir: Path) -> dict:
         "test": test,
         "resampled": resampled,
         "stale_worst": {"variant": worst, **stale[worst]},
+        "batch_effect_max": batch_effect,
     }
 
 
@@ -632,8 +644,15 @@ def main() -> None:
     }
     if metrics["finetune"] and onnx_paths(MODELS / f"dinov2_s{metrics['finetune']['export_seed']}", ONNX_DIR)["int8"].exists():
         metrics["quantization"] = quantization_section(MODELS / f"dinov2_s{metrics['finetune']['export_seed']}")
+        calibration = PROJECT / "web" / "assets" / "calibration.json"
+        if shutil.which("node") and calibration.exists():
+            payload = json.loads(calibration.read_text())
+            metrics["browser_check"] = {
+                **check_browser_pipeline(MODELS / payload["model"]["run"], ONNX_DIR, payload),
+                "calibration_kb": calibration.stat().st_size / 1024,
+            }
     (OUT / "metrics.json").write_text(json.dumps(metrics, indent=2, ensure_ascii=False))
-    print(json.dumps(metrics.get("quantization"), indent=1))
+    print(json.dumps({k: metrics.get(k) for k in ("quantization", "browser_check")}, indent=1))
 
 
 if __name__ == "__main__":
