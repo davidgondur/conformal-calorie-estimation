@@ -30,5 +30,8 @@ format:
     anchor-sections: true
     link-external-newwindow: true
 
+    grid:
+      body-width: 1000px
+
 execute:
   echo: false

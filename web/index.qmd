@@ -1,6 +1,9 @@
 ---
 title: "¿Cuántas calorías tiene este plato?"
 subtitle: "Estimación de calorías a partir de una foto, con un intervalo que cumple lo que promete"
+author:
+  - name: "David González Durán"
+    url: https://davidgondur.github.io
 description: "Un Vision Transformer ajustado sobre Nutrition5k y predicción conformal, ejecutados en el navegador."
 ---
 
@@ -437,4 +440,5 @@ El mismo principio obliga a cuidar dos detalles más:
 - **Datos:** Nutrition5k (Thames *et al.*, CVPR 2021), Google Research, licencia [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Las fotos de ejemplo son platos de su partición de test.
 - **Modelo base:** [DINOv2](https://github.com/facebookresearch/dinov2) (Oquab *et al.*, 2024), Meta AI, licencia Apache 2.0, a través de [timm](https://github.com/huggingface/pytorch-image-models).
 - **Software:** PyTorch, ONNX Runtime Web, Quarto y Observable Plot.
+- **Autoría:** David González Durán. Más información en mi portfolio, [davidgondur.github.io](https://davidgondur.github.io).
 - **Código y documentación:** [repositorio en GitHub](https://github.com/davidgondur/conformal-calorie-estimation), licencia MIT. Las decisiones del proyecto, con sus pruebas, están en el [registro de decisiones](docs/decisions.pdf) y la explicación de cada técnica en la [guía de tecnologías](docs/technologies.pdf), ambos en inglés.
