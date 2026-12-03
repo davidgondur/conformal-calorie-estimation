@@ -204,6 +204,31 @@ Un modelo que dice «${kcal(result.pred)}» sin más está ocultando algo: no sa
 
 **Cuantificar la incertidumbre** es acompañar cada predicción de una medida de cuánto fiarse de ella. La forma más útil es un **intervalo**: un rango de valores con una promesa asociada, por ejemplo «el valor real está aquí el 90 % de las veces». Para que el intervalo sirva, esa promesa tiene que cumplirse de verdad, y no solo en teoría. Y tiene que ser lo más estrecho posible: un intervalo «entre 0 y 5.000 kcal» acierta siempre y no sirve de nada.
 
+### Del error a la incertidumbre
+
+La metrología, la ciencia de la medida, distingue dos formas de evaluar una medición. Las dos sirven también para un modelo, que al fin y al cabo es un instrumento que «mide» calorías a partir de una foto.
+
+| | Enfoque basado en el **error** | Enfoque basado en la **incertidumbre** |
+|---|---|---|
+| **Pregunta** | ¿Cuánto se aleja la estimación del valor verdadero? | ¿Qué valores son razonables, a la vista de lo que sabemos? |
+| **Objetivo** | Acercarse lo máximo posible a ese valor, reduciendo el error aleatorio y el sistemático (el sesgo) | Dar un intervalo de valores razonables, que se puede estrechar con más información |
+| **Resultado** | Un número, y un error medio sobre muchos platos | Un intervalo para cada plato, con un nivel de confianza |
+| **En este proyecto** | El error medio en kcal | El intervalo conformal y su cobertura |
+
+El aprendizaje automático suele quedarse en el primero: se entrena para minimizar un error y se publica su media. Pero para un plato nuevo el error no se conoce, porque haría falta saber el valor real. Los dos enfoques se complementan: aquí los errores en los platos de calibración, donde sí se conoce el valor real, son los que permiten construir el intervalo de un plato nuevo.
+
+### Tipos de incertidumbre
+
+No toda la incertidumbre tiene el mismo origen, ni el mismo remedio:
+
+- **Aleatoria:** la variabilidad propia del problema. Dos platos que se ven iguales desde arriba pueden llevar distinta cantidad de aceite, o esconder cosas distintas debajo. Con la misma foto como única entrada, **no se reduce** con más datos ni con un modelo mejor.
+- **Epistémica:** la falta de conocimiento del modelo, por ejemplo ante un alimento que apenas apareció en el entrenamiento. **Se puede reducir** con más datos o con un modelo mejor.
+- **Por cambio en los datos** (*drift*): lo que llega al modelo deja de parecerse a aquello con lo que se entrenó y calibró, como una foto hecha con otra cámara, desde otro ángulo o en otra vajilla. Se combate detectando el cambio y recalibrando o reentrenando con datos nuevos.
+
+El intervalo conformal **no separa** la parte aleatoria de la epistémica: parte del error total, que mezcla las dos. El *drift* es distinto, porque rompe el supuesto en el que se apoya la garantía. El intervalo no tiene por qué ensancharse para avisar.
+
+### Cómo cuantificarla
+
 Las redes neuronales no dan intervalos fiables por sí solas. Las probabilidades o varianzas que producen suelen estar mal calibradas, y los métodos bayesianos que lo intentan son caros y dependen de supuestos difíciles de comprobar. Este proyecto usa otra vía: la **predicción conformal**.
 
 ## Predicción conformal {#conformal}
@@ -403,7 +428,7 @@ El mismo principio obliga a cuidar dos detalles más:
 
 **Limitaciones.**
 
-- La garantía solo vale para fotos **intercambiables con las de calibración**: platos de las cafeterías de Google, fotografiados desde arriba con la misma cámara. Con otras fotos, el intervalo es orientativo.
+- La garantía solo vale para fotos **intercambiables con las de calibración**, es decir, tomadas en condiciones similares: platos de las cafeterías de Google, fotografiados desde arriba con la misma cámara. Con otras fotos, el intervalo es orientativo.
 - Es una garantía **media**: puede haber tipos de plato peor cubiertos que otros.
 - Una foto no muestra lo que hay debajo ni el aceite absorbido. Ningún modelo puede ver eso; el intervalo, al menos, lo refleja.
 
